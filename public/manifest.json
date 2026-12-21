@@ -1,0 +1,17 @@
+{
+  "name": "COATC — Connecting Odisha's Artists, Teams & Community",
+  "short_name": "COATC",
+  "description": "Connecting Odisha's artists, teams and community. Discover Kirtan, Danda, Krushnaguru, Paalaa, Bhajan groups, Orchestra, and cultural talent across all 30 districts of Odisha.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#fafaf9",
+  "theme_color": "#ea580c",
+  "orientation": "portrait-primary",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "192x192 512x512",
+      "type": "image/svg+xml"
+    }
+  ]
+}

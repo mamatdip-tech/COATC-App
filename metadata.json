@@ -1,0 +1,6 @@
+{
+  "name": "COATC — Connecting Odisha's Artists, Teams & Communities",
+  "description": "COATC — Connecting Odisha's Artists, Teams & Communities. Digital platform connecting Odia Kirtan teams, singers, creators, devotees, and event organizers across Odisha.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

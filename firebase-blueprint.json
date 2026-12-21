@@ -1,0 +1,106 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "User profile on COATC network representing fans, artists, kirtan teams, danda groups, krushnaguru groups, creators, and organizers.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Unique user ID matching auth.uid" },
+        "email": { "type": "string", "format": "email", "description": "User email address" },
+        "displayName": { "type": "string", "maxLength": 100, "description": "Full name or stage name" },
+        "primaryRole": { "type": "string", "enum": ["fan", "artist", "kirtan_team", "danda", "krushnaguru", "creator", "organizer", "admin"], "description": "Primary role selected at signup" },
+        "roles": { "type": "array", "items": { "type": "string" }, "description": "List of associated roles" },
+        "districtId": { "type": "string", "description": "District ID in Odisha" },
+        "districtName": { "type": "string", "description": "District name" },
+        "town": { "type": "string", "description": "Town or city" },
+        "photoURL": { "type": "string", "description": "Avatar image URL" },
+        "bio": { "type": "string", "maxLength": 500, "description": "Short bio" },
+        "onboardingCompleted": { "type": "boolean", "description": "Whether onboarding has been completed" },
+        "isVerified": { "type": "boolean", "description": "Whether identity is verified" },
+        "accountStatus": { "type": "string", "enum": ["active", "suspended"], "description": "Account status" },
+        "createdAt": { "type": "string", "description": "ISO timestamp" },
+        "updatedAt": { "type": "string", "description": "ISO timestamp" }
+      },
+      "required": ["id", "email", "displayName", "primaryRole"]
+    },
+    "ArtistProfile": {
+      "title": "ArtistProfile",
+      "description": "Individual artists in Odisha including vocalists, instrumentalists, and classical dancers.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Unique artist ID" },
+        "ownerId": { "type": "string", "description": "User ID of the artist owner" },
+        "name": { "type": "string", "maxLength": 120, "description": "Artist name" },
+        "bio": { "type": "string", "description": "Biography and artistic lineage" },
+        "districtId": { "type": "string", "description": "District ID" },
+        "districtName": { "type": "string", "description": "District name" },
+        "town": { "type": "string", "description": "Town" },
+        "categories": { "type": "array", "items": { "type": "string" }, "description": "Categories and styles" },
+        "skills": { "type": "array", "items": { "type": "string" }, "description": "Skills and instruments" },
+        "experience": { "type": "string", "description": "Performance experience" },
+        "photoURL": { "type": "string", "description": "Profile picture URL" },
+        "startingPrice": { "type": "number", "description": "Starting performance fee in INR" },
+        "followersCount": { "type": "number", "description": "Follower count" },
+        "isVerified": { "type": "boolean", "description": "Verification status" },
+        "isAvailableForBooking": { "type": "boolean", "description": "Booking availability" },
+        "createdAt": { "type": "string", "description": "ISO timestamp" },
+        "updatedAt": { "type": "string", "description": "ISO timestamp" }
+      },
+      "required": ["id", "ownerId", "name", "districtId"]
+    },
+    "TeamProfile": {
+      "title": "TeamProfile",
+      "description": "Performing groups including Kirtan teams, Danda groups, Krushnaguru groups, cultural teams, and music bands.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Unique team ID" },
+        "ownerId": { "type": "string", "description": "User ID of team leader" },
+        "name": { "type": "string", "maxLength": 120, "description": "Team name" },
+        "teamType": { "type": "string", "enum": ["kirtan", "danda", "krushnaguru", "cultural", "music", "dance", "other"], "description": "Distinct team type" },
+        "tagline": { "type": "string", "description": "Short motto or description" },
+        "description": { "type": "string", "description": "Detailed troupe history" },
+        "districtId": { "type": "string", "description": "District ID" },
+        "districtName": { "type": "string", "description": "District name" },
+        "town": { "type": "string", "description": "Town" },
+        "categories": { "type": "array", "items": { "type": "string" }, "description": "Categories" },
+        "leadSinger": { "type": "string", "description": "Lead artist or Gayaka" },
+        "membersCount": { "type": "number", "description": "Number of musicians/members" },
+        "startingPrice": { "type": "number", "description": "Starting fee in INR" },
+        "rating": { "type": "number", "description": "Average review rating" },
+        "reviewCount": { "type": "number", "description": "Total reviews count" },
+        "followersCount": { "type": "number", "description": "Total followers count" },
+        "isVerified": { "type": "boolean", "description": "Verified status" },
+        "isAvailableForBooking": { "type": "boolean", "description": "Available for bookings" },
+        "createdAt": { "type": "string", "description": "ISO timestamp" },
+        "updatedAt": { "type": "string", "description": "ISO timestamp" }
+      },
+      "required": ["id", "name", "teamType", "districtId"]
+    },
+    "BookingEnquiry": {
+      "title": "BookingEnquiry",
+      "description": "Direct performance booking and event enquiry requests sent to artists and teams.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Unique booking ID" },
+        "requesterId": { "type": "string", "description": "User ID of requester" },
+        "targetType": { "type": "string", "enum": ["team", "artist"], "description": "Target recipient type" },
+        "targetId": { "type": "string", "description": "Target artist or team ID" },
+        "targetName": { "type": "string", "description": "Target artist or team name" },
+        "eventType": { "type": "string", "description": "Event type (e.g. Mela, Wedding, Temple Puja)" },
+        "eventDate": { "type": "string", "description": "Event date" },
+        "eventTime": { "type": "string", "description": "Event time" },
+        "eventDistrict": { "type": "string", "description": "Event district" },
+        "eventTown": { "type": "string", "description": "Event town or venue" },
+        "budget": { "type": "string", "description": "Offered budget" },
+        "message": { "type": "string", "description": "Enquiry note" },
+        "status": { "type": "string", "enum": ["Pending", "Contacted", "Confirmed", "Completed", "Cancelled", "Rejected"], "description": "Booking status" },
+        "createdAt": { "type": "string", "description": "ISO timestamp" },
+        "updatedAt": { "type": "string", "description": "ISO timestamp" }
+      },
+      "required": ["id", "requesterId", "targetId", "status"]
+    }
+  },
+  "firestore": {
+    "rules": "firestore.rules"
+  }
+}

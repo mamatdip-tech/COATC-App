@@ -1,0 +1,191 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+    
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isAuthenticated() && (
+        request.auth.token.email == 'mamatdip@gmail.com' ||
+        (request.auth.token.email_verified == true && request.auth.token.email == 'mamatdip@gmail.com') ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // Default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Admins registry
+    match /admins/{adminId} {
+      allow read: if isAuthenticated();
+      allow write: if isAdmin();
+    }
+
+    // Users collection - Zero trust client privilege enforcement
+    match /users/{userId} {
+      allow read: if true;
+      allow create: if isAuthenticated() && request.auth.uid == userId &&
+        (!('primaryRole' in request.resource.data) || request.resource.data.primaryRole != 'admin') &&
+        (!('isVerified' in request.resource.data) || request.resource.data.isVerified == false) &&
+        (!('accountStatus' in request.resource.data) || request.resource.data.accountStatus == 'active');
+      
+      allow update: if isAuthenticated() && (
+        isAdmin() ||
+        (isOwner(userId) &&
+          (!('isVerified' in request.resource.data) || request.resource.data.isVerified == resource.data.isVerified) &&
+          (!('accountStatus' in request.resource.data) || request.resource.data.accountStatus == resource.data.accountStatus) &&
+          (!('primaryRole' in request.resource.data) || request.resource.data.primaryRole == resource.data.primaryRole))
+      );
+      
+      allow delete: if isAdmin();
+    }
+
+    // Immutable Audit Logs
+    match /auditLogs/{logId} {
+      allow read: if isAdmin();
+      allow create: if isAuthenticated();
+      allow update, delete: if false;
+    }
+
+    // Artists collection
+    match /artists/{artistId} {
+      allow read: if true;
+      allow create: if isAuthenticated();
+      allow update: if isAuthenticated() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow delete: if isAuthenticated() && (resource.data.ownerId == request.auth.uid || isAdmin());
+    }
+
+    // Teams collection (Kirtan, Danda, Krushnaguru, Cultural, Music, Dance, Other)
+    match /teams/{teamId} {
+      allow read: if true;
+      allow create: if isAuthenticated();
+      allow update: if isAuthenticated() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow delete: if isAuthenticated() && (resource.data.ownerId == request.auth.uid || isAdmin());
+    }
+
+    // Creators collection
+    match /creators/{creatorId} {
+      allow read: if true;
+      allow create: if isAuthenticated();
+      allow update: if isAuthenticated() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow delete: if isAuthenticated() && (resource.data.userId == request.auth.uid || isAdmin());
+    }
+
+    // Videos collection
+    match /videos/{videoId} {
+      allow read: if true;
+      allow create: if isAuthenticated();
+      allow update: if isAuthenticated(); // for views, likes counter
+      allow delete: if isAuthenticated() && (resource.data.creatorId == request.auth.uid || isAdmin());
+    }
+
+    // Events collection
+    match /events/{eventId} {
+      allow read: if true;
+      allow create: if isAuthenticated();
+      allow update: if isAuthenticated() && (resource.data.organizerId == request.auth.uid || isAdmin());
+      allow delete: if isAuthenticated() && (resource.data.organizerId == request.auth.uid || isAdmin());
+    }
+
+    // Booking Enquiries (Participant and Target privacy)
+    match /bookings/{bookingId} {
+      allow read: if isAuthenticated() && (
+        resource.data.requesterId == request.auth.uid ||
+        resource.data.targetOwnerId == request.auth.uid ||
+        isAdmin()
+      );
+      allow create: if isAuthenticated() && request.resource.data.requesterId == request.auth.uid;
+      allow update: if isAuthenticated() && (
+        resource.data.requesterId == request.auth.uid ||
+        resource.data.targetOwnerId == request.auth.uid ||
+        isAdmin()
+      );
+      allow delete: if isAdmin();
+    }
+
+    // Reviews collection
+    match /reviews/{reviewId} {
+      allow read: if true;
+      allow create: if isAuthenticated() && request.resource.data.reviewerId == request.auth.uid;
+      allow update: if isAuthenticated() && (resource.data.reviewerId == request.auth.uid || isAdmin());
+      allow delete: if isAuthenticated() && (resource.data.reviewerId == request.auth.uid || isAdmin());
+    }
+
+    // Followers collection
+    match /followers/{followId} {
+      allow read: if true;
+      allow create: if isAuthenticated() && request.resource.data.followerId == request.auth.uid;
+      allow delete: if isAuthenticated() && (resource.data.followerId == request.auth.uid || resource.data.userId == request.auth.uid);
+    }
+
+    // Interactions (Likes, Saves, Shares)
+    match /interactions/{intId} {
+      allow read: if true;
+      allow create: if isAuthenticated() && request.resource.data.userId == request.auth.uid;
+      allow delete: if isAuthenticated() && resource.data.userId == request.auth.uid;
+    }
+
+    // Notifications
+    match /notifications/{notifId} {
+      allow read: if isAuthenticated() && (resource.data.recipientId == request.auth.uid || isAdmin());
+      allow create: if isAuthenticated();
+      allow update: if isAuthenticated() && (resource.data.recipientId == request.auth.uid || isAdmin());
+      allow delete: if isAuthenticated() && (resource.data.recipientId == request.auth.uid || isAdmin());
+    }
+
+    // Reports collection (Moderation)
+    match /reports/{reportId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated();
+      allow update, delete: if isAdmin();
+    }
+
+    // Categories & Districts static config
+    match /categories/{catId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    match /districts/{distId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // Creator Earnings & Rewards
+    match /creatorEarnings/{id} {
+      allow read: if isAuthenticated() && (resource.data.creatorId == request.auth.uid || isAdmin());
+      allow write: if isAdmin();
+    }
+
+    match /payoutRequests/{id} {
+      allow read: if isAuthenticated() && (resource.data.creatorId == request.auth.uid || isAdmin());
+      allow create: if isAuthenticated() && request.resource.data.creatorId == request.auth.uid;
+      allow update, delete: if isAdmin();
+    }
+
+    match /supportTransactions/{id} {
+      allow read: if isAuthenticated() && (resource.data.senderId == request.auth.uid || resource.data.recipientId == request.auth.uid || isAdmin());
+      allow create: if isAuthenticated();
+      allow update, delete: if isAdmin();
+    }
+
+    match /monetizationConfig/{configId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // Test connection
+    match /test/{docId} {
+      allow read: if true;
+      allow write: if isAuthenticated();
+    }
+  }
+}
