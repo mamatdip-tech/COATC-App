@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Users,
   Music,
@@ -7,12 +7,11 @@ import {
   Video,
   Calendar,
   Heart,
-  ShieldCheck,
   CheckCircle2,
   MapPin,
   ArrowRight,
   ArrowLeft,
-  X,
+  AlertCircle,
 } from 'lucide-react';
 import { Modal } from '../common/Modal';
 import { Button } from '../common/UIComponents';
@@ -24,7 +23,7 @@ import BRAND_CONFIG from '../../config/brand';
 interface AuthModalProps {
   isOpen: boolean;
   onClose: () => void;
-  defaultMode?: 'signin' | 'signup';
+  defaultMode?: 'signin' | 'signup' | 'onboarding';
 }
 
 interface RoleOption {
@@ -35,6 +34,7 @@ interface RoleOption {
   color: string;
 }
 
+// Publicly selectable roles ONLY — Admin is strictly excluded and never assignable via signup
 const SIGNUP_ROLES: RoleOption[] = [
   {
     id: 'fan',
@@ -87,9 +87,13 @@ const SIGNUP_ROLES: RoleOption[] = [
   },
 ];
 
-export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, defaultMode = 'signup' }) => {
-  const [isSignUp, setIsSignUp] = useState(defaultMode === 'signup');
-  const [step, setStep] = useState<1 | 2>(1); // Step 1: Credentials, Step 2: Role & District
+export const AuthModal: React.FC<AuthModalProps> = ({
+  isOpen,
+  onClose,
+  defaultMode = 'signup',
+}) => {
+  const [mode, setMode] = useState<'signin' | 'signup' | 'onboarding'>(defaultMode);
+  const [step, setStep] = useState<1 | 2>(1);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [name, setName] = useState('');
@@ -97,9 +101,38 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, defaultMo
   const [selectedDistrict, setSelectedDistrict] = useState('khordha');
   const [selectedTown, setSelectedTown] = useState('Bhubaneswar');
   const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
 
-  const { signUpWithEmail, signInWithEmail, signInWithGoogle, loginAsDemoUser } = useAuth();
+  const {
+    userProfile,
+    signUpWithEmail,
+    signInWithEmail,
+    signInWithGoogle,
+    completeOnboarding,
+    sendPasswordReset,
+    clearAuthError,
+  } = useAuth();
+
+  useEffect(() => {
+    if (isOpen) {
+      setMode(defaultMode);
+      setStep(defaultMode === 'onboarding' ? 2 : 1);
+      setError(null);
+      setSuccessMsg(null);
+      setSubmitting(false);
+      clearAuthError();
+      if (defaultMode === 'onboarding' && userProfile) {
+        setName(userProfile.displayName || '');
+        if (userProfile.districtId) {
+          setSelectedDistrict(userProfile.districtId);
+          setSelectedTown(
+            userProfile.town || getTownsForDistrict(userProfile.districtId)[0] || 'Main Town'
+          );
+        }
+      }
+    }
+  }, [isOpen, defaultMode, userProfile, clearAuthError]);
 
   const towns = getTownsForDistrict(selectedDistrict);
 
@@ -111,12 +144,23 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, defaultMo
 
   const handleNextStep = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!email || !password || (isSignUp && !name)) {
-      setError('Please fill in all required credentials.');
+    setError(null);
+    setSuccessMsg(null);
+
+    if (!email.trim() || !password) {
+      setError('Please enter your email address and password.');
       return;
     }
-    setError(null);
-    if (isSignUp) {
+
+    if (mode === 'signup') {
+      if (!name.trim()) {
+        setError('Please enter your full name or display title.');
+        return;
+      }
+      if (password.length < 6) {
+        setError('Password must be at least 6 characters long.');
+        return;
+      }
       setStep(2);
     } else {
       handleSignIn();
@@ -125,74 +169,145 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, defaultMo
 
   const handleSignIn = async () => {
     setError(null);
-    setLoading(true);
+    setSuccessMsg(null);
+    setSubmitting(true);
     try {
       await signInWithEmail(email, password);
+      setPassword('');
       onClose();
-    } catch (err: any) {
-      setError(err?.message || 'Failed to sign in. Please check credentials.');
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to sign in. Please check your credentials.');
     } finally {
-      setLoading(false);
+      setSubmitting(false);
     }
   };
 
-  const handleCompleteSignUp = async () => {
+  const handleGoogleSignIn = async () => {
     setError(null);
-    setLoading(true);
+    setSuccessMsg(null);
+    setSubmitting(true);
     try {
-      await signUpWithEmail(email, password, selectedRole, name, selectedDistrict, selectedTown);
-      onClose();
-    } catch (err: any) {
-      setError(err?.message || 'Could not complete registration. Please try again.');
+      const profile = await signInWithGoogle();
+      if (!profile.onboardingCompleted) {
+        setName(profile.displayName || '');
+        setMode('onboarding');
+        setStep(2);
+      } else {
+        onClose();
+      }
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Google sign-in failed. Please try again.');
     } finally {
-      setLoading(false);
+      setSubmitting(false);
     }
   };
 
-  const handleDemoSelect = async (role: UserRole) => {
-    setLoading(true);
+  const handleForgotPassword = async () => {
+    setError(null);
+    setSuccessMsg(null);
+    if (!email.trim()) {
+      setError('Enter your email address above, then click Forgot password.');
+      return;
+    }
+    setSubmitting(true);
     try {
-      await loginAsDemoUser(role);
-      onClose();
+      await sendPasswordReset(email);
+      setSuccessMsg('Password reset link sent! Check your email inbox (and spam folder).');
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Could not send password reset email.');
     } finally {
-      setLoading(false);
+      setSubmitting(false);
     }
   };
+
+  const handleCompleteSignUpOrOnboarding = async () => {
+    setError(null);
+    setSuccessMsg(null);
+    setSubmitting(true);
+    try {
+      if (mode === 'onboarding') {
+        await completeOnboarding(selectedRole, selectedDistrict, selectedTown, name);
+      } else {
+        await signUpWithEmail(email, password, selectedRole, name, selectedDistrict, selectedTown);
+        setPassword('');
+      }
+      onClose();
+    } catch (err: unknown) {
+      setError(
+        err instanceof Error ? err.message : 'Could not save your profile. Please try again.'
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const isSignUp = mode === 'signup';
+  const isOnboarding = mode === 'onboarding';
+  const modalTitle = isOnboarding
+    ? `Complete Your ${BRAND_CONFIG.name} Profile`
+    : isSignUp
+    ? `Join ${BRAND_CONFIG.name}`
+    : `Welcome Back to ${BRAND_CONFIG.name}`;
 
   return (
-    <Modal
-      isOpen={isOpen}
-      onClose={onClose}
-      title={isSignUp ? `Join ${BRAND_CONFIG.name}` : `Welcome Back to ${BRAND_CONFIG.name}`}
-      maxWidth="lg"
-    >
+    <Modal isOpen={isOpen} onClose={onClose} title={modalTitle} maxWidth="lg">
       <div className="space-y-4">
         {error && (
-          <div className="p-3 text-xs bg-red-50 text-red-700 border border-red-200 rounded-xl">
-            {error}
+          <div className="p-3 text-xs bg-red-50 text-red-700 border border-red-200 rounded-xl flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" />
+            <span>{error}</span>
           </div>
         )}
 
-        {isSignUp && step === 2 ? (
+        {successMsg && (
+          <div className="p-3 text-xs bg-emerald-50 text-emerald-800 border border-emerald-200 rounded-xl flex items-start gap-2">
+            <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-600" />
+            <span>{successMsg}</span>
+          </div>
+        )}
+
+        {(isSignUp || isOnboarding) && step === 2 ? (
           // STEP 2: Role Selection & District/Town
           <div className="space-y-4">
             <div>
               <div className="flex items-center justify-between mb-1">
                 <span className="text-xs font-bold text-stone-900 uppercase tracking-wider">
-                  Step 2 of 2: Select Your Primary Role
+                  {isOnboarding ? 'Select Your Primary Role' : 'Step 2 of 2: Select Your Primary Role'}
                 </span>
-                <button
-                  type="button"
-                  onClick={() => setStep(1)}
-                  className="text-xs text-amber-700 hover:underline flex items-center gap-1 font-medium"
-                >
-                  <ArrowLeft className="w-3.5 h-3.5" /> Back
-                </button>
+                {!isOnboarding && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStep(1);
+                      setError(null);
+                    }}
+                    className="text-xs text-amber-700 hover:underline flex items-center gap-1 font-medium"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5" /> Back
+                  </button>
+                )}
               </div>
               <p className="text-xs text-stone-500">
                 Choose how you want to participate in the Odisha cultural community.
               </p>
             </div>
+
+            {isOnboarding && (
+              <div>
+                <label className="block text-xs font-semibold text-stone-700 mb-1">
+                  Display Name / Group Name
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  maxLength={120}
+                  placeholder="Your name or troupe name"
+                  className="w-full text-xs p-2.5 border border-stone-200 rounded-xl outline-none focus:ring-2 focus:ring-amber-500/20"
+                />
+              </div>
+            )}
 
             {/* Role Cards */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-[300px] overflow-y-auto pr-1">
@@ -275,10 +390,16 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, defaultMo
             <Button
               variant="primary"
               className="w-full py-2.5 font-bold shadow-md flex items-center justify-center gap-2"
-              onClick={handleCompleteSignUp}
-              disabled={loading}
+              onClick={handleCompleteSignUpOrOnboarding}
+              disabled={submitting}
             >
-              <span>{loading ? 'Creating Account...' : 'Continue to COATC'}</span>
+              <span>
+                {submitting
+                  ? 'Saving Profile...'
+                  : isOnboarding
+                  ? 'Save & Continue to COATC'
+                  : 'Create Account'}
+              </span>
               <ArrowRight className="w-4 h-4" />
             </Button>
           </div>
@@ -293,6 +414,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, defaultMo
                 <input
                   type="text"
                   required
+                  maxLength={120}
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   placeholder="e.g. Satyabrata Jena / Puri Kala Mandali"
@@ -311,18 +433,33 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, defaultMo
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="name@example.com"
+                autoComplete="email"
                 className="w-full text-xs p-2.5 border border-stone-200 rounded-xl outline-none focus:ring-2 focus:ring-amber-500/20"
               />
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-stone-700 mb-1">Password</label>
+              <div className="flex items-center justify-between mb-1">
+                <label className="block text-xs font-semibold text-stone-700">Password</label>
+                {!isSignUp && (
+                  <button
+                    type="button"
+                    onClick={handleForgotPassword}
+                    disabled={submitting}
+                    className="text-[11px] font-semibold text-amber-700 hover:underline disabled:opacity-50"
+                  >
+                    Forgot password?
+                  </button>
+                )}
+              </div>
               <input
                 type="password"
                 required
+                minLength={6}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="At least 6 characters"
+                autoComplete={isSignUp ? 'new-password' : 'current-password'}
                 className="w-full text-xs p-2.5 border border-stone-200 rounded-xl outline-none focus:ring-2 focus:ring-amber-500/20"
               />
             </div>
@@ -331,9 +468,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, defaultMo
               variant="primary"
               type="submit"
               className="w-full py-2.5 font-bold shadow-md"
-              disabled={loading}
+              disabled={submitting}
             >
-              {loading ? 'Processing...' : isSignUp ? 'Continue to Role Selection' : 'Sign In'}
+              {submitting ? 'Processing...' : isSignUp ? 'Continue to Role Selection' : 'Sign In'}
             </Button>
 
             <div className="relative py-2">
@@ -349,8 +486,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, defaultMo
 
             <button
               type="button"
-              onClick={signInWithGoogle}
-              className="w-full py-2 px-3 border border-stone-200 rounded-xl text-xs font-semibold text-stone-700 hover:bg-stone-50 flex items-center justify-center gap-2 transition-colors"
+              onClick={handleGoogleSignIn}
+              disabled={submitting}
+              className="w-full py-2 px-3 border border-stone-200 rounded-xl text-xs font-semibold text-stone-700 hover:bg-stone-50 flex items-center justify-center gap-2 transition-colors disabled:opacity-50"
             >
               <svg className="w-4 h-4" viewBox="0 0 24 24">
                 <path
@@ -370,16 +508,17 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, defaultMo
                   d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z"
                 />
               </svg>
-              <span>Google Account</span>
+              <span>{submitting ? 'Connecting...' : 'Google Account'}</span>
             </button>
 
             <div className="text-center pt-2">
               <button
                 type="button"
                 onClick={() => {
-                  setIsSignUp(!isSignUp);
+                  setMode(isSignUp ? 'signin' : 'signup');
                   setStep(1);
                   setError(null);
+                  setSuccessMsg(null);
                 }}
                 className="text-xs text-stone-600 hover:text-amber-700 font-medium"
               >
@@ -388,64 +527,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, defaultMo
             </div>
           </form>
         )}
-
-        {/* Demo Roles Instant Login */}
-        <div className="pt-3 border-t border-stone-100">
-          <p className="text-[10px] uppercase font-bold text-stone-400 mb-2 tracking-wider text-center">
-            Or test instantly as demo profile
-          </p>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 text-[11px]">
-            <button
-              onClick={() => handleDemoSelect('fan')}
-              className="p-1.5 rounded-lg border border-stone-200 text-stone-700 hover:bg-amber-50 hover:border-amber-300 font-medium text-center truncate"
-            >
-              Fan
-            </button>
-            <button
-              onClick={() => handleDemoSelect('artist')}
-              className="p-1.5 rounded-lg border border-amber-200 text-amber-900 bg-amber-50/50 hover:bg-amber-100 font-medium text-center truncate"
-            >
-              Artist
-            </button>
-            <button
-              onClick={() => handleDemoSelect('kirtan_team')}
-              className="p-1.5 rounded-lg border border-orange-200 text-orange-900 bg-orange-50/50 hover:bg-orange-100 font-medium text-center truncate"
-            >
-              Kirtan Team
-            </button>
-            <button
-              onClick={() => handleDemoSelect('danda')}
-              className="p-1.5 rounded-lg border border-red-200 text-red-900 bg-red-50/50 hover:bg-red-100 font-medium text-center truncate"
-            >
-              Danda
-            </button>
-            <button
-              onClick={() => handleDemoSelect('krushnaguru')}
-              className="p-1.5 rounded-lg border border-purple-200 text-purple-900 bg-purple-50/50 hover:bg-purple-100 font-medium text-center truncate"
-            >
-              Krushnaguru
-            </button>
-            <button
-              onClick={() => handleDemoSelect('creator')}
-              className="p-1.5 rounded-lg border border-blue-200 text-blue-900 bg-blue-50/50 hover:bg-blue-100 font-medium text-center truncate"
-            >
-              Creator
-            </button>
-            <button
-              onClick={() => handleDemoSelect('organizer')}
-              className="p-1.5 rounded-lg border border-emerald-200 text-emerald-900 bg-emerald-50/50 hover:bg-emerald-100 font-medium text-center truncate"
-            >
-              Organizer
-            </button>
-            <button
-              onClick={() => handleDemoSelect('admin')}
-              className="p-1.5 rounded-lg border border-stone-800 text-stone-900 bg-stone-100 hover:bg-stone-200 font-bold text-center truncate flex items-center justify-center gap-1"
-            >
-              <ShieldCheck className="w-3 h-3 text-amber-700" />
-              <span>Admin</span>
-            </button>
-          </div>
-        </div>
       </div>
     </Modal>
   );

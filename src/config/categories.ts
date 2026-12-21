@@ -26,6 +26,60 @@ export const INITIAL_CATEGORIES = [
   'Other',
 ];
 
+export interface VideoDiscoveryCategory {
+  id: string;
+  label: string;
+  aliases: string[];
+}
+
+export const VIDEO_DISCOVERY_CATEGORIES: VideoDiscoveryCategory[] = [
+  { id: 'all', label: 'All Videos', aliases: [] },
+  {
+    id: 'odia_kirtan',
+    label: 'Odia Kirtan',
+    aliases: ['Odia Kirtan', 'Temple Kirtan', 'Festival Kirtan', 'Kirtan'],
+  },
+  { id: 'bhajan', label: 'Bhajan', aliases: ['Bhajan', 'Bhajan Sandhya'] },
+  {
+    id: 'harinam_sankirtan',
+    label: 'Harinam Sankirtan',
+    aliases: ['Harinam Sankirtan', 'Sankirtan'],
+  },
+  { id: 'jagannath_bhajan', label: 'Jagannath Bhajan', aliases: ['Jagannath Bhajan'] },
+  { id: 'danda', label: 'Danda', aliases: ['Danda', 'Danda Nrutya', 'Danda Nacha'] },
+  { id: 'krushnaguru', label: 'Krushnaguru', aliases: ['Krushnaguru', 'Krushna Guru'] },
+  {
+    id: 'odia_music',
+    label: 'Odia Music',
+    aliases: ['Odia Music', 'Odia Folk Music', 'Devotional Music', 'Singer', 'Musician', 'Instrumentalist'],
+  },
+  { id: 'sambalpuri_music', label: 'Sambalpuri Music', aliases: ['Sambalpuri Music'] },
+  {
+    id: 'dance',
+    label: 'Dance',
+    aliases: ['Dance', 'Odissi Dance', 'Traditional Dance', 'Folk Dance'],
+  },
+  { id: 'drama', label: 'Drama', aliases: ['Drama', 'Drama and Theatre', 'Theatre'] },
+  {
+    id: 'cultural_performance',
+    label: 'Cultural Performance',
+    aliases: ['Cultural Performance', 'Cultural Team', 'Event Entertainment', 'Paalaa'],
+  },
+  {
+    id: 'creator_videos',
+    label: 'Creator Videos',
+    aliases: ['Creator Videos', 'YouTube Creator', 'Digital Creator', 'Creator'],
+  },
+];
+
+export function videoMatchesDiscoveryCategory(videoCategory: string, filterId: string): boolean {
+  if (!filterId || filterId === 'all') return true;
+  const cat = VIDEO_DISCOVERY_CATEGORIES.find((c) => c.id === filterId);
+  if (!cat) return videoCategory.toLowerCase() === filterId.toLowerCase();
+  const normalized = (videoCategory || '').trim().toLowerCase();
+  return cat.aliases.some((alias) => alias.toLowerCase() === normalized);
+}
+
 export type TeamType =
   | 'kirtan'
   | 'danda'

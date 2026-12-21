@@ -27,7 +27,13 @@ export const BottomNavigation: React.FC<BottomNavProps> = ({ currentTab, onSelec
         return (
           <button
             key={item.id}
-            onClick={() => onSelectTab(item.id)}
+            onClick={() => {
+              if (item.id === 'dashboard' && !userProfile && onOpenAuth) {
+                onOpenAuth();
+              } else {
+                onSelectTab(item.id);
+              }
+            }}
             className={`flex flex-col items-center justify-center py-1 px-2 rounded-xl transition-all ${
               isActive ? 'text-amber-700 font-bold scale-105' : 'text-stone-500 hover:text-stone-800'
             }`}

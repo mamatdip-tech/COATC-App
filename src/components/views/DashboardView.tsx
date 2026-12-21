@@ -19,27 +19,43 @@ import {
   Award,
   DollarSign,
   Send,
+  AlertCircle,
+  MailCheck,
+  UserCog,
+  Phone,
+  Image as ImageIcon,
+  Trash2,
+  ExternalLink,
+  Briefcase,
 } from 'lucide-react';
 import { Card, Badge, Button } from '../common/UIComponents';
-import { BookingEnquiry, BookingStatus, UserRole } from '../../types';
+import { BookingEnquiry, BookingStatus } from '../../types';
+import { ODISHA_DISTRICTS, getTownsForDistrict } from '../../config/districts';
 
-export const DashboardView: React.FC = () => {
-  const { userProfile, loginAsDemoUser } = useAuth();
+interface DashboardViewProps {
+  onOpenAuth?: (mode?: 'signin' | 'signup' | 'onboarding') => void;
+}
+
+export const DashboardView: React.FC<DashboardViewProps> = ({ onOpenAuth }) => {
+  const {
+    currentUser,
+    userProfile,
+    isAdmin,
+    updateProfileDetails,
+    sendVerificationEmail,
+    refreshAuthUser,
+  } = useAuth();
   const {
     bookings,
     updateBookingStatus,
     teams,
     artists,
     creators,
-    events,
-    followers,
-    videos,
     monetizationConfig,
     requestPayout,
-    payoutRequests,
   } = useApp();
 
-  const [activeTab, setActiveTab] = useState<'overview' | 'bookings' | 'events' | 'creator_earnings'>('overview');
+  const [activeTab, setActiveTab] = useState<'overview' | 'bookings' | 'creator_earnings' | 'profile'>('overview');
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [responseModalBooking, setResponseModalBooking] = useState<BookingEnquiry | null>(null);
   const [responseStatus, setResponseStatus] = useState<BookingStatus>('Confirmed');
@@ -48,44 +64,103 @@ export const DashboardView: React.FC = () => {
   const [payoutUPI, setPayoutUPI] = useState('artist@okaxis');
   const [payoutSuccess, setPayoutSuccess] = useState(false);
 
-  if (!userProfile) {
+  // Email verification feedback state
+  const [verifyMsg, setVerifyMsg] = useState<string | null>(null);
+  const [verifyErr, setVerifyErr] = useState<string | null>(null);
+  const [verifyBusy, setVerifyBusy] = useState(false);
+
+  // Edit profile form state
+  const [editName, setEditName] = useState(userProfile?.displayName || '');
+  const [editPhotoURL, setEditPhotoURL] = useState(userProfile?.photoURL || '');
+  const [editPhone, setEditPhone] = useState(userProfile?.phoneNumber || '');
+  const [editBio, setEditBio] = useState(userProfile?.bio || '');
+  const [editOrganizerName, setEditOrganizerName] = useState(userProfile?.organizerName || '');
+  const [editGroupName, setEditGroupName] = useState(userProfile?.groupName || '');
+  const [editSpecialization, setEditSpecialization] = useState(userProfile?.specialization || '');
+  const [editExperience, setEditExperience] = useState(userProfile?.experience || '');
+  const [editYoutubeUrl, setEditYoutubeUrl] = useState(userProfile?.youtubeUrl || '');
+  const [editDistrictId, setEditDistrictId] = useState(userProfile?.districtId || 'khordha');
+  const [editTown, setEditTown] = useState(
+    userProfile?.town || getTownsForDistrict(userProfile?.districtId || 'khordha')[0] || 'Bhubaneswar'
+  );
+  const [headerAvatarFailed, setHeaderAvatarFailed] = useState(false);
+  const [previewAvatarFailed, setPreviewAvatarFailed] = useState(false);
+  const [profileSaving, setProfileSaving] = useState(false);
+  const [profileSuccess, setProfileSuccess] = useState<string | null>(null);
+  const [profileError, setProfileError] = useState<string | null>(null);
+
+  React.useEffect(() => {
+    if (userProfile) {
+      setEditName(userProfile.displayName || '');
+      setEditPhotoURL(userProfile.photoURL || '');
+      setEditPhone(userProfile.phoneNumber || '');
+      setEditBio(userProfile.bio || '');
+      setEditOrganizerName(userProfile.organizerName || '');
+      setEditGroupName(userProfile.groupName || '');
+      setEditSpecialization(userProfile.specialization || '');
+      setEditExperience(userProfile.experience || '');
+      setEditYoutubeUrl(userProfile.youtubeUrl || '');
+      const dId = userProfile.districtId || 'khordha';
+      setEditDistrictId(dId);
+      setEditTown(userProfile.town || getTownsForDistrict(dId)[0] || 'Bhubaneswar');
+      setHeaderAvatarFailed(false);
+      setPreviewAvatarFailed(false);
+    }
+  }, [userProfile]);
+
+  const clearProfileFeedback = () => {
+    if (profileSuccess) setProfileSuccess(null);
+    if (profileError) setProfileError(null);
+  };
+
+  if (!currentUser || !userProfile) {
     return (
-      <div className="text-center py-20 bg-white rounded-3xl border border-stone-200 space-y-4">
+      <div className="text-center py-20 px-6 bg-white rounded-3xl border border-stone-200 space-y-4">
         <Sparkles className="w-12 h-12 text-amber-600 mx-auto" />
         <h2 className="font-display font-bold text-xl text-stone-900">Sign In to View Your Hub</h2>
         <p className="text-xs text-stone-500 max-w-sm mx-auto">
           Access your bookings, troupe management, creator analytics, or saved cultural favourites.
         </p>
+        {onOpenAuth && (
+          <div className="flex items-center justify-center gap-2.5 pt-2">
+            <Button variant="outline" size="sm" onClick={() => onOpenAuth('signin')}>
+              Sign In
+            </Button>
+            <Button variant="primary" size="sm" onClick={() => onOpenAuth('signup')}>
+              Join COATC
+            </Button>
+          </div>
+        )}
       </div>
     );
   }
 
   const role = userProfile.primaryRole || userProfile.role || 'fan';
 
-  // Find associated profiles
+  // Find strictly associated profiles (never misattribute demo entities to real users)
   const myArtist = artists.find(
-    (a) => a.id === userProfile.artistId || a.ownerId === userProfile.id || a.name.includes(userProfile.displayName)
-  ) || artists[0];
+    (a) => (userProfile.artistId && a.id === userProfile.artistId) || a.ownerId === userProfile.id
+  ) || null;
 
   const myTeam = teams.find(
-    (t) => t.id === userProfile.teamId || t.ownerId === userProfile.id || t.name.includes(userProfile.displayName)
-  ) || teams[0];
+    (t) => (userProfile.teamId && t.id === userProfile.teamId) || t.ownerId === userProfile.id
+  ) || null;
 
   const myCreator = creators.find(
-    (c) => c.id === userProfile.creatorId || c.userId === userProfile.id || c.name.includes(userProfile.displayName)
-  ) || creators[0];
+    (c) => (userProfile.creatorId && c.id === userProfile.creatorId) || c.userId === userProfile.id
+  ) || null;
 
   // Filter bookings based on role
   const isPerformer = ['artist', 'kirtan_team', 'danda', 'krushnaguru'].includes(role);
 
   const relevantBookings = bookings.filter((b) => {
-    if (role === 'artist') {
-      return b.targetType === 'artist' || b.targetId === myArtist?.id;
+    if (role === 'artist' && myArtist) {
+      return b.targetType === 'artist' && b.targetId === myArtist.id;
     }
-    if (['kirtan_team', 'danda', 'krushnaguru'].includes(role)) {
-      return b.targetType === 'team' || b.targetId === myTeam?.id || b.teamId === myTeam?.id;
+    if (['kirtan_team', 'danda', 'krushnaguru'].includes(role) && myTeam) {
+      return b.targetType === 'team' && (b.targetId === myTeam.id || b.teamId === myTeam.id);
     }
-    // Fan or organizer sees what they requested
+    // Fan, organizer, or performer without a linked troupe sees bookings they requested
     return b.requesterId === userProfile.id || b.userId === userProfile.id;
   });
 
@@ -103,9 +178,13 @@ export const DashboardView: React.FC = () => {
 
   const handleRequestPayout = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!myCreator) {
+      alert('Please create a Creator profile before requesting payouts.');
+      return;
+    }
     const amt = Number(payoutAmount);
-    if (!amt || amt < 500) {
-      alert('Minimum payout threshold is ₹500.');
+    if (!amt || amt < monetizationConfig.minimumPayoutThreshold) {
+      alert(`Minimum payout threshold is ₹${monetizationConfig.minimumPayoutThreshold}.`);
       return;
     }
     await requestPayout(myCreator.id, myCreator.name, amt, 'UPI', payoutUPI);
@@ -113,22 +192,180 @@ export const DashboardView: React.FC = () => {
     setTimeout(() => setPayoutSuccess(false), 4000);
   };
 
+  const handleResendVerification = async () => {
+    setVerifyBusy(true);
+    setVerifyMsg(null);
+    setVerifyErr(null);
+    try {
+      await sendVerificationEmail();
+      setVerifyMsg('Verification email sent! Please check your inbox and spam folder.');
+    } catch (err: unknown) {
+      setVerifyErr(err instanceof Error ? err.message : 'Could not send verification email.');
+    } finally {
+      setVerifyBusy(false);
+    }
+  };
+
+  const handleRefreshVerification = async () => {
+    setVerifyBusy(true);
+    setVerifyMsg(null);
+    setVerifyErr(null);
+    try {
+      await refreshAuthUser();
+      setVerifyMsg('Account status refreshed.');
+    } catch (err: unknown) {
+      setVerifyErr(err instanceof Error ? err.message : 'Could not refresh status.');
+    } finally {
+      setVerifyBusy(false);
+    }
+  };
+
+  const handleDistrictSelect = (dId: string) => {
+    clearProfileFeedback();
+    setEditDistrictId(dId);
+    const nextTowns = getTownsForDistrict(dId);
+    setEditTown(nextTowns[0] || '');
+  };
+
+  const isGroupRole = ['kirtan_team', 'danda', 'krushnaguru'].includes(role);
+  const showsExperience = ['artist', 'kirtan_team', 'danda', 'krushnaguru', 'creator'].includes(role);
+  const showsYoutube = ['artist', 'kirtan_team', 'danda', 'krushnaguru', 'creator'].includes(role);
+
+  const specializationLabel =
+    role === 'organizer'
+      ? 'Event / Programme Focus (Optional)'
+      : role === 'creator'
+      ? 'Content Focus / Niche (Optional)'
+      : role === 'fan'
+      ? 'Favourite Cultural Interests (Optional)'
+      : isGroupRole
+      ? 'Performance Style / Category (Optional)'
+      : 'Primary Skill / Art Form (Optional)';
+
+  const specializationPlaceholder =
+    role === 'organizer'
+      ? 'e.g. Temple Jatra, Sankirtan Mahotsav, Wedding'
+      : role === 'creator'
+      ? 'e.g. Live Kirtan, Danda Nrutya, Bhajan Shorts'
+      : role === 'fan'
+      ? 'e.g. Pala, Kirtan, Bhajan, Danda Nrutya'
+      : isGroupRole
+      ? 'e.g. Sankirtan, Pala, Danda Nrutya, Bhajan'
+      : 'e.g. Vocalist, Mridanga, Kartal, Odissi';
+
+  const handleSaveProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setProfileSaving(true);
+    setProfileSuccess(null);
+    setProfileError(null);
+    try {
+      const safeTown = editTown.trim() || getTownsForDistrict(editDistrictId)[0] || '';
+      await updateProfileDetails({
+        displayName: editName,
+        photoURL: editPhotoURL,
+        phoneNumber: editPhone,
+        bio: editBio,
+        districtId: editDistrictId,
+        town: safeTown,
+        organizerName: role === 'organizer' ? editOrganizerName : undefined,
+        groupName: isGroupRole ? editGroupName : undefined,
+        specialization: editSpecialization,
+        experience: showsExperience ? editExperience : undefined,
+        youtubeUrl: showsYoutube ? editYoutubeUrl : undefined,
+      });
+      setHeaderAvatarFailed(false);
+      setProfileSuccess('Profile saved to your Firestore account. Changes will load automatically next time you sign in.');
+    } catch (err: unknown) {
+      setProfileError(err instanceof Error ? err.message : 'Failed to update profile.');
+    } finally {
+      setProfileSaving(false);
+    }
+  };
+
+  const presetEditTowns = getTownsForDistrict(editDistrictId);
+  const editTowns =
+    editTown && !presetEditTowns.includes(editTown)
+      ? [editTown, ...presetEditTowns]
+      : presetEditTowns;
+
+  const trimmedPreviewPhoto = editPhotoURL.trim();
+  const hasHttpsPreviewPhoto = trimmedPreviewPhoto.startsWith('https://') && !previewAvatarFailed;
+
   return (
     <div className="space-y-6 pb-16">
-      {/* User Header Profile Card */}
-      <div className="bg-white p-6 rounded-3xl border border-stone-200/80 shadow-xs flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
-        <div className="flex items-center gap-4">
-          <div className="w-16 h-16 rounded-2xl bg-gradient-to-tr from-amber-600 to-orange-500 text-white font-display font-extrabold text-2xl flex items-center justify-center shadow-md shrink-0">
-            {userProfile.displayName[0] || 'O'}
+      {/* Incomplete onboarding banner */}
+      {!userProfile.onboardingCompleted && (
+        <div className="bg-amber-50 border border-amber-300 rounded-2xl p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5 text-xs text-amber-900">
+            <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-bold">Complete your COATC profile setup</p>
+              <p className="text-amber-800/90 mt-0.5">
+                Choose your role (Artist, Kirtan Team, Danda, Krushnaguru, Creator, Organizer, or Fan) and Odisha district/town.
+              </p>
+            </div>
           </div>
-          <div>
+          {onOpenAuth && (
+            <Button variant="primary" size="sm" onClick={() => onOpenAuth('onboarding')}>
+              Complete Setup
+            </Button>
+          )}
+        </div>
+      )}
+
+      {/* Email verification banner for password accounts */}
+      {currentUser && !currentUser.emailVerified && (
+        <div className="bg-blue-50 border border-blue-200 rounded-2xl p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5 text-xs text-blue-900">
+            <MailCheck className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-bold">Verify your email address</p>
+              <p className="text-blue-800/90 mt-0.5">
+                We sent a verification link to <strong>{currentUser.email}</strong>.
+              </p>
+              {verifyMsg && <p className="text-emerald-700 font-semibold mt-1">{verifyMsg}</p>}
+              {verifyErr && <p className="text-rose-700 font-semibold mt-1">{verifyErr}</p>}
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <Button variant="outline" size="sm" disabled={verifyBusy} onClick={handleResendVerification}>
+              Resend Email
+            </Button>
+            <Button variant="secondary" size="sm" disabled={verifyBusy} onClick={handleRefreshVerification}>
+              Refresh
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {/* User Header Profile Card */}
+      <div className="bg-white p-5 sm:p-6 rounded-3xl border border-stone-200/80 shadow-xs flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
+        <div className="flex items-start sm:items-center gap-4 min-w-0">
+          {userProfile.photoURL && !headerAvatarFailed ? (
+            <img
+              src={userProfile.photoURL}
+              alt={userProfile.displayName}
+              onError={() => setHeaderAvatarFailed(true)}
+              className="w-16 h-16 rounded-2xl object-cover shadow-md shrink-0 border border-stone-200"
+            />
+          ) : (
+            <div className="w-16 h-16 rounded-2xl bg-gradient-to-tr from-amber-600 to-orange-500 text-white font-display font-extrabold text-2xl flex items-center justify-center shadow-md shrink-0">
+              {userProfile.displayName?.[0]?.toUpperCase() || 'O'}
+            </div>
+          )}
+          <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
-              <h1 className="font-display font-bold text-xl text-stone-900">
+              <h1 className="font-display font-bold text-xl text-stone-900 break-words">
                 {userProfile.displayName}
               </h1>
               <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-900 border border-amber-300">
                 {role.replace('_', ' ').toUpperCase()}
               </span>
+              {isAdmin && (
+                <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-stone-900 text-amber-400">
+                  ADMIN
+                </span>
+              )}
               {userProfile.isVerified && (
                 <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-100 text-emerald-800 border border-emerald-300 flex items-center gap-1">
                   <CheckCircle2 className="w-3 h-3 text-emerald-600" />
@@ -136,50 +373,40 @@ export const DashboardView: React.FC = () => {
                 </span>
               )}
             </div>
-            <p className="text-xs text-stone-500 mt-0.5">
-              {userProfile.email} • {userProfile.town || userProfile.districtName || 'Bhubaneswar'},{' '}
-              {userProfile.districtName || 'Odisha'}
+            <p className="text-xs text-stone-500 mt-0.5 break-all">
+              {userProfile.email}
+              {userProfile.districtName
+                ? ` • ${userProfile.town ? `${userProfile.town}, ` : ''}${userProfile.districtName}`
+                : ' • Location not set'}
             </p>
+            {userProfile.phoneNumber && (
+              <p className="text-xs text-stone-500 mt-0.5 flex items-center gap-1">
+                <Phone className="w-3 h-3 text-stone-400 shrink-0" />
+                <span>{userProfile.phoneNumber}</span>
+              </p>
+            )}
+            {userProfile.bio && (
+              <p className="text-xs text-stone-600 mt-1 max-w-xl">{userProfile.bio}</p>
+            )}
           </div>
         </div>
 
-        {/* Quick Role Switcher Inside Dashboard */}
-        <div className="bg-stone-50 p-2.5 rounded-2xl border border-stone-200/80 text-xs w-full md:w-auto">
-          <span className="text-[11px] font-bold text-stone-500 block mb-1.5">
-            Switch Dashboard Role:
-          </span>
-          <div className="grid grid-cols-4 sm:grid-cols-4 gap-1">
-            {[
-              { id: 'fan', label: 'Fan' },
-              { id: 'artist', label: 'Artist' },
-              { id: 'kirtan_team', label: 'Kirtan' },
-              { id: 'danda', label: 'Danda' },
-              { id: 'krushnaguru', label: 'Krushnaguru' },
-              { id: 'creator', label: 'Creator' },
-              { id: 'organizer', label: 'Organizer' },
-              { id: 'admin', label: 'Admin' },
-            ].map((r) => (
-              <button
-                key={r.id}
-                onClick={() => loginAsDemoUser(r.id as UserRole)}
-                className={`px-2 py-1 rounded-lg text-[10px] font-bold transition-colors ${
-                  role === r.id
-                    ? 'bg-amber-600 text-white shadow-xs'
-                    : 'bg-white border border-stone-200 text-stone-600 hover:bg-stone-100'
-                }`}
-              >
-                {r.label}
-              </button>
-            ))}
-          </div>
-        </div>
+        <Button
+          variant="primary"
+          size="sm"
+          onClick={() => setActiveTab('profile')}
+          className="flex items-center justify-center gap-1.5 shrink-0 w-full md:w-auto font-bold shadow-sm"
+        >
+          <UserCog className="w-4 h-4" />
+          <span>Edit Profile / Settings</span>
+        </Button>
       </div>
 
-      {/* Tabs */}
-      <div className="flex border-b border-stone-200 text-xs font-semibold gap-1">
+      {/* Tabs (wrap on mobile so Profile Settings is always visible without horizontal scrolling) */}
+      <div className="flex flex-wrap border-b border-stone-200 text-xs font-semibold gap-1">
         <button
           onClick={() => setActiveTab('overview')}
-          className={`py-2 px-4 border-b-2 font-bold transition-colors ${
+          className={`py-2 px-3 sm:px-4 border-b-2 font-bold transition-colors whitespace-nowrap ${
             activeTab === 'overview'
               ? 'border-amber-600 text-amber-700'
               : 'border-transparent text-stone-500 hover:text-stone-800'
@@ -189,13 +416,13 @@ export const DashboardView: React.FC = () => {
         </button>
         <button
           onClick={() => setActiveTab('bookings')}
-          className={`py-2 px-4 border-b-2 font-bold transition-colors flex items-center gap-1.5 ${
+          className={`py-2 px-3 sm:px-4 border-b-2 font-bold transition-colors flex items-center gap-1.5 whitespace-nowrap ${
             activeTab === 'bookings'
               ? 'border-amber-600 text-amber-700'
               : 'border-transparent text-stone-500 hover:text-stone-800'
           }`}
         >
-          <span>{isPerformer ? 'Booking Enquiries Received' : 'My Booking Requests'}</span>
+          <span>{isPerformer ? 'Enquiries Received' : 'My Bookings'}</span>
           <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-amber-100 text-amber-800 font-bold">
             {relevantBookings.length}
           </span>
@@ -204,25 +431,37 @@ export const DashboardView: React.FC = () => {
         {role === 'creator' && (
           <button
             onClick={() => setActiveTab('creator_earnings')}
-            className={`py-2 px-4 border-b-2 font-bold transition-colors flex items-center gap-1.5 ${
+            className={`py-2 px-3 sm:px-4 border-b-2 font-bold transition-colors flex items-center gap-1.5 whitespace-nowrap ${
               activeTab === 'creator_earnings'
                 ? 'border-amber-600 text-amber-700'
                 : 'border-transparent text-stone-500 hover:text-stone-800'
             }`}
           >
-            <span>Monetization & Payouts</span>
+            <span>Monetization</span>
             <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-emerald-100 text-emerald-800 font-bold">
               Pool
             </span>
           </button>
         )}
+
+        <button
+          onClick={() => setActiveTab('profile')}
+          className={`py-2 px-3 sm:px-4 border-b-2 font-bold transition-colors flex items-center gap-1.5 whitespace-nowrap ${
+            activeTab === 'profile'
+              ? 'border-amber-600 text-amber-700'
+              : 'border-transparent text-stone-500 hover:text-stone-800'
+          }`}
+        >
+          <UserCog className="w-3.5 h-3.5" />
+          <span>Profile Settings</span>
+        </button>
       </div>
 
       {/* OVERVIEW TAB */}
       {activeTab === 'overview' && (
         <div className="space-y-6">
           {/* Key Metrics based on Role */}
-          {role === 'artist' && (
+          {role === 'artist' && myArtist && (
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
               <div className="p-4 bg-white rounded-2xl border border-stone-200 text-center">
                 <span className="text-[11px] text-stone-500 block">Performance Fee</span>
@@ -249,7 +488,7 @@ export const DashboardView: React.FC = () => {
             </div>
           )}
 
-          {['kirtan_team', 'danda', 'krushnaguru'].includes(role) && (
+          {['kirtan_team', 'danda', 'krushnaguru'].includes(role) && myTeam && (
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
               <div className="p-4 bg-white rounded-2xl border border-stone-200 text-center">
                 <span className="text-[11px] text-stone-500 block">Troupe Rating</span>
@@ -272,7 +511,7 @@ export const DashboardView: React.FC = () => {
             </div>
           )}
 
-          {role === 'creator' && (
+          {role === 'creator' && myCreator && (
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
               <div className="p-4 bg-white rounded-2xl border border-stone-200 text-center">
                 <span className="text-[11px] text-stone-500 block">Qualified Views</span>
@@ -286,12 +525,111 @@ export const DashboardView: React.FC = () => {
               </div>
               <div className="p-4 bg-white rounded-2xl border border-stone-200 text-center">
                 <span className="text-[11px] text-stone-500 block">Estimated Rewards</span>
-                <span className="text-lg font-extrabold text-emerald-600">₹4,250</span>
+                <span className="text-lg font-extrabold text-emerald-600">Subject to eligibility</span>
               </div>
               <div className="p-4 bg-white rounded-2xl border border-stone-200 text-center">
                 <span className="text-[11px] text-stone-500 block">Status</span>
-                <span className="text-xs font-bold text-emerald-700 block mt-1">Pool Eligible</span>
+                <span className="text-xs font-bold text-amber-700 block mt-1">
+                  {myCreator.monetizationStatus}
+                </span>
               </div>
+            </div>
+          )}
+
+          {/* Saved Profile Summary Card */}
+          <div className="bg-white p-5 rounded-3xl border border-stone-200 shadow-xs space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h3 className="font-bold text-sm text-stone-900">Your Profile Details</h3>
+                <p className="text-xs text-stone-500">
+                  Update your name, contact phone, photo link, Odisha location, bio, and {role.replace('_', ' ')} details.
+                </p>
+              </div>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setActiveTab('profile')}
+                className="flex items-center justify-center gap-1.5 shrink-0 w-full sm:w-auto"
+              >
+                <UserCog className="w-3.5 h-3.5" />
+                <span>Edit Profile</span>
+              </Button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
+              <div className="p-3 bg-stone-50 rounded-2xl border border-stone-200/80">
+                <span className="text-[10px] uppercase tracking-wide text-stone-400 font-bold block">Display Name</span>
+                <span className="font-semibold text-stone-900 mt-0.5 block">{userProfile.displayName}</span>
+              </div>
+              <div className="p-3 bg-stone-50 rounded-2xl border border-stone-200/80">
+                <span className="text-[10px] uppercase tracking-wide text-stone-400 font-bold block">Phone Number</span>
+                <span className="font-semibold text-stone-900 mt-0.5 block">
+                  {userProfile.phoneNumber || 'Not added yet'}
+                </span>
+              </div>
+              <div className="p-3 bg-stone-50 rounded-2xl border border-stone-200/80">
+                <span className="text-[10px] uppercase tracking-wide text-stone-400 font-bold block">District & Town</span>
+                <span className="font-semibold text-stone-900 mt-0.5 block">
+                  {userProfile.districtName
+                    ? `${userProfile.town ? `${userProfile.town}, ` : ''}${userProfile.districtName}`
+                    : 'Not set'}
+                </span>
+              </div>
+              {role === 'organizer' && (
+                <div className="p-3 bg-stone-50 rounded-2xl border border-stone-200/80">
+                  <span className="text-[10px] uppercase tracking-wide text-stone-400 font-bold block">Organization / Samiti</span>
+                  <span className="font-semibold text-stone-900 mt-0.5 block">
+                    {userProfile.organizerName || 'Not added yet'}
+                  </span>
+                </div>
+              )}
+              {isGroupRole && (
+                <div className="p-3 bg-stone-50 rounded-2xl border border-stone-200/80">
+                  <span className="text-[10px] uppercase tracking-wide text-stone-400 font-bold block">Group / Troupe Name</span>
+                  <span className="font-semibold text-stone-900 mt-0.5 block">
+                    {userProfile.groupName || 'Not added yet'}
+                  </span>
+                </div>
+              )}
+              <div className="p-3 bg-stone-50 rounded-2xl border border-stone-200/80">
+                <span className="text-[10px] uppercase tracking-wide text-stone-400 font-bold block">
+                  {role === 'fan' ? 'Cultural Interests' : role === 'organizer' ? 'Event Focus' : role === 'creator' ? 'Content Focus' : 'Specialization'}
+                </span>
+                <span className="font-semibold text-stone-900 mt-0.5 block">
+                  {userProfile.specialization || 'Not added yet'}
+                </span>
+              </div>
+              {showsExperience && (
+                <div className="p-3 bg-stone-50 rounded-2xl border border-stone-200/80">
+                  <span className="text-[10px] uppercase tracking-wide text-stone-400 font-bold block">Experience</span>
+                  <span className="font-semibold text-stone-900 mt-0.5 block">
+                    {userProfile.experience || 'Not added yet'}
+                  </span>
+                </div>
+              )}
+            </div>
+
+            {userProfile.youtubeUrl && (
+              <a
+                href={userProfile.youtubeUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-700 hover:underline break-all"
+              >
+                <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                <span>{userProfile.youtubeUrl}</span>
+              </a>
+            )}
+          </div>
+
+          {((role === 'artist' && !myArtist) ||
+            (isGroupRole && !myTeam) ||
+            (role === 'creator' && !myCreator)) && (
+            <div className="p-5 bg-amber-50/70 rounded-2xl border border-amber-200 text-xs text-amber-900">
+              <p className="font-bold">No linked {role.replace('_', ' ')} profile yet</p>
+              <p className="text-amber-800/90 mt-1">
+                Your user account is saved in Firestore. Public directory profile linking for artists, teams, and creators will be connected in the next phase.
+              </p>
             </div>
           )}
 
@@ -570,6 +908,324 @@ export const DashboardView: React.FC = () => {
             </form>
           </div>
         </div>
+      )}
+
+      {/* PROFILE SETTINGS TAB */}
+      {activeTab === 'profile' && (
+        <form
+          onSubmit={handleSaveProfile}
+          className="bg-white p-5 sm:p-6 rounded-3xl border border-stone-200 shadow-xs space-y-5 max-w-2xl"
+        >
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-stone-100 pb-4">
+            <div>
+              <h3 className="font-bold text-base text-stone-900">Edit Profile & Settings</h3>
+              <p className="text-xs text-stone-500 mt-0.5">
+                Changes save directly to your account in Cloud Firestore. Role, verification, and account status are protected.
+              </p>
+            </div>
+            <span className="self-start sm:self-center px-2.5 py-1 rounded-full text-[11px] font-bold bg-amber-100 text-amber-900 border border-amber-300">
+              {role.replace('_', ' ').toUpperCase()}
+            </span>
+          </div>
+
+          {profileSuccess && (
+            <div className="p-3 text-xs bg-emerald-50 text-emerald-800 border border-emerald-200 rounded-xl flex items-start gap-2">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+              <span>{profileSuccess}</span>
+            </div>
+          )}
+
+          {profileError && (
+            <div className="p-3 text-xs bg-red-50 text-red-700 border border-red-200 rounded-xl flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+              <span>{profileError}</span>
+            </div>
+          )}
+
+          {/* Profile Photo Section */}
+          <div className="p-4 rounded-2xl bg-stone-50 border border-stone-200/80 space-y-3">
+            <div className="flex items-center gap-3">
+              {hasHttpsPreviewPhoto ? (
+                <img
+                  src={trimmedPreviewPhoto}
+                  alt="Profile preview"
+                  onError={() => setPreviewAvatarFailed(true)}
+                  className="w-14 h-14 rounded-2xl object-cover border border-stone-200 shrink-0"
+                />
+              ) : (
+                <div className="w-14 h-14 rounded-2xl bg-gradient-to-tr from-amber-600 to-orange-500 text-white font-display font-extrabold text-xl flex items-center justify-center shrink-0">
+                  {editName?.[0]?.toUpperCase() || userProfile.displayName?.[0]?.toUpperCase() || 'O'}
+                </div>
+              )}
+              <div className="min-w-0 flex-1">
+                <label className="text-xs font-semibold text-stone-800 flex items-center gap-1.5">
+                  <ImageIcon className="w-3.5 h-3.5 text-amber-600" />
+                  <span>Profile Photo URL (Optional)</span>
+                </label>
+                <p className="text-[11px] text-stone-500 mt-0.5">
+                  Paste an <code className="text-[10px]">https://</code> image link to update your profile photo. Direct file upload requires Firebase Storage setup.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="url"
+                maxLength={2000}
+                value={editPhotoURL}
+                onChange={(e) => {
+                  clearProfileFeedback();
+                  setPreviewAvatarFailed(false);
+                  setEditPhotoURL(e.target.value);
+                }}
+                placeholder="https://example.com/your-photo.jpg"
+                className="flex-1 text-xs p-2.5 border border-stone-200 rounded-xl bg-white outline-none focus:ring-2 focus:ring-amber-500/20"
+              />
+              {editPhotoURL && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    clearProfileFeedback();
+                    setPreviewAvatarFailed(false);
+                    setEditPhotoURL('');
+                  }}
+                  className="flex items-center justify-center gap-1 text-rose-600 border-rose-200 hover:bg-rose-50 shrink-0"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Remove</span>
+                </Button>
+              )}
+            </div>
+            {trimmedPreviewPhoto && !trimmedPreviewPhoto.startsWith('https://') && (
+              <p className="text-[11px] text-rose-600">
+                Please enter a secure URL starting with https://
+              </p>
+            )}
+            {trimmedPreviewPhoto.startsWith('https://') && previewAvatarFailed && (
+              <p className="text-[11px] text-amber-700">
+                Could not preview this image link. Please check that the URL points directly to a public image.
+              </p>
+            )}
+          </div>
+
+          {/* Basic Info */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-stone-700 mb-1">
+                Display Name *
+              </label>
+              <input
+                type="text"
+                required
+                maxLength={120}
+                value={editName}
+                onChange={(e) => {
+                  clearProfileFeedback();
+                  setEditName(e.target.value);
+                }}
+                className="w-full text-xs p-2.5 border border-stone-200 rounded-xl outline-none focus:ring-2 focus:ring-amber-500/20"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-stone-700 mb-1">
+                Phone Number (Optional)
+              </label>
+              <input
+                type="tel"
+                maxLength={30}
+                value={editPhone}
+                onChange={(e) => {
+                  clearProfileFeedback();
+                  setEditPhone(e.target.value);
+                }}
+                placeholder="+91 98765 43210"
+                className="w-full text-xs p-2.5 border border-stone-200 rounded-xl outline-none focus:ring-2 focus:ring-amber-500/20"
+              />
+            </div>
+          </div>
+
+          {/* Location */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-stone-700 mb-1">
+                District (All 30 Districts of Odisha)
+              </label>
+              <select
+                value={editDistrictId}
+                onChange={(e) => handleDistrictSelect(e.target.value)}
+                className="w-full text-xs p-2.5 border border-stone-200 rounded-xl bg-white outline-none focus:ring-2 focus:ring-amber-500/20"
+              >
+                {ODISHA_DISTRICTS.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-stone-700 mb-1">
+                Town / City
+              </label>
+              <select
+                value={editTowns.includes(editTown) ? editTown : editTowns[0] || ''}
+                onChange={(e) => {
+                  clearProfileFeedback();
+                  setEditTown(e.target.value);
+                }}
+                className="w-full text-xs p-2.5 border border-stone-200 rounded-xl bg-white outline-none focus:ring-2 focus:ring-amber-500/20"
+              >
+                {editTowns.map((t) => (
+                  <option key={t} value={t}>
+                    {t}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {/* Role-Specific Profile Details */}
+          <div className="pt-2 border-t border-stone-100 space-y-3">
+            <h4 className="text-xs font-bold text-stone-800 flex items-center gap-1.5">
+              <Briefcase className="w-3.5 h-3.5 text-amber-600" />
+              <span>{role.replace('_', ' ').replace(/\b\w/g, (c) => c.toUpperCase())} Profile Details</span>
+            </h4>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {role === 'organizer' && (
+                <div>
+                  <label className="block text-xs font-semibold text-stone-700 mb-1">
+                    Organization / Samiti Name
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={120}
+                    value={editOrganizerName}
+                    onChange={(e) => {
+                      clearProfileFeedback();
+                      setEditOrganizerName(e.target.value);
+                    }}
+                    placeholder="e.g. Puri Heritage Samiti"
+                    className="w-full text-xs p-2.5 border border-stone-200 rounded-xl outline-none focus:ring-2 focus:ring-amber-500/20"
+                  />
+                </div>
+              )}
+
+              {isGroupRole && (
+                <div>
+                  <label className="block text-xs font-semibold text-stone-700 mb-1">
+                    Group / Troupe Name
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={120}
+                    value={editGroupName}
+                    onChange={(e) => {
+                      clearProfileFeedback();
+                      setEditGroupName(e.target.value);
+                    }}
+                    placeholder="e.g. Maa Tarini Kirtan Mandali"
+                    className="w-full text-xs p-2.5 border border-stone-200 rounded-xl outline-none focus:ring-2 focus:ring-amber-500/20"
+                  />
+                </div>
+              )}
+
+              <div className={role === 'fan' ? 'sm:col-span-2' : ''}>
+                <label className="block text-xs font-semibold text-stone-700 mb-1">
+                  {specializationLabel}
+                </label>
+                <input
+                  type="text"
+                  maxLength={120}
+                  value={editSpecialization}
+                  onChange={(e) => {
+                    clearProfileFeedback();
+                    setEditSpecialization(e.target.value);
+                  }}
+                  placeholder={specializationPlaceholder}
+                  className="w-full text-xs p-2.5 border border-stone-200 rounded-xl outline-none focus:ring-2 focus:ring-amber-500/20"
+                />
+              </div>
+
+              {showsExperience && (
+                <div>
+                  <label className="block text-xs font-semibold text-stone-700 mb-1">
+                    Years of Experience (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={80}
+                    value={editExperience}
+                    onChange={(e) => {
+                      clearProfileFeedback();
+                      setEditExperience(e.target.value);
+                    }}
+                    placeholder="e.g. 8 years"
+                    className="w-full text-xs p-2.5 border border-stone-200 rounded-xl outline-none focus:ring-2 focus:ring-amber-500/20"
+                  />
+                </div>
+              )}
+
+              {showsYoutube && (
+                <div className={isGroupRole ? '' : 'sm:col-span-2'}>
+                  <label className="block text-xs font-semibold text-stone-700 mb-1">
+                    YouTube Channel / Performance Link (Optional)
+                  </label>
+                  <input
+                    type="url"
+                    maxLength={300}
+                    value={editYoutubeUrl}
+                    onChange={(e) => {
+                      clearProfileFeedback();
+                      setEditYoutubeUrl(e.target.value);
+                    }}
+                    placeholder="https://youtube.com/@yourchannel"
+                    className="w-full text-xs p-2.5 border border-stone-200 rounded-xl outline-none focus:ring-2 focus:ring-amber-500/20"
+                  />
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Bio */}
+          <div>
+            <div className="flex items-center justify-between mb-1">
+              <label className="block text-xs font-semibold text-stone-700">
+                Short Bio (Optional)
+              </label>
+              <span className="text-[10px] text-stone-400">{editBio.length}/500</span>
+            </div>
+            <textarea
+              rows={3}
+              maxLength={500}
+              value={editBio}
+              onChange={(e) => {
+                clearProfileFeedback();
+                setEditBio(e.target.value);
+              }}
+              placeholder="Tell the COATC community about yourself or your cultural group..."
+              className="w-full text-xs p-2.5 border border-stone-200 rounded-xl outline-none focus:ring-2 focus:ring-amber-500/20"
+            />
+          </div>
+
+          <div className="pt-2 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-t border-stone-100">
+            <span className="text-[11px] text-stone-400 break-all">
+              Email: {userProfile.email} • Role: {role.replace('_', ' ')}
+            </span>
+            <Button
+              type="submit"
+              variant="primary"
+              size="sm"
+              disabled={profileSaving}
+              className="w-full sm:w-auto font-bold shadow-sm"
+            >
+              {profileSaving ? 'Saving...' : 'Save Profile Changes'}
+            </Button>
+          </div>
+        </form>
       )}
 
       {/* STATUS RESPONSE MODAL */}

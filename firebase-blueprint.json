@@ -5,23 +5,44 @@
       "description": "User profile on COATC network representing fans, artists, kirtan teams, danda groups, krushnaguru groups, creators, and organizers.",
       "type": "object",
       "properties": {
-        "id": { "type": "string", "description": "Unique user ID matching auth.uid" },
-        "email": { "type": "string", "format": "email", "description": "User email address" },
-        "displayName": { "type": "string", "maxLength": 100, "description": "Full name or stage name" },
-        "primaryRole": { "type": "string", "enum": ["fan", "artist", "kirtan_team", "danda", "krushnaguru", "creator", "organizer", "admin"], "description": "Primary role selected at signup" },
-        "roles": { "type": "array", "items": { "type": "string" }, "description": "List of associated roles" },
-        "districtId": { "type": "string", "description": "District ID in Odisha" },
-        "districtName": { "type": "string", "description": "District name" },
-        "town": { "type": "string", "description": "Town or city" },
-        "photoURL": { "type": "string", "description": "Avatar image URL" },
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$", "description": "Unique user ID matching auth.uid" },
+        "email": { "type": "string", "format": "email", "maxLength": 200, "description": "User email address" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120, "description": "Full name or stage name" },
+        "primaryRole": { "type": "string", "enum": ["fan", "artist", "kirtan_team", "danda", "krushnaguru", "creator", "organizer", "admin"], "description": "Primary role (admin is never self-assignable)" },
+        "roles": { "type": "array", "description": "List of associated roles (max 3 on client create/onboarding)" },
+        "role": { "type": "string", "enum": ["fan", "artist", "kirtan_team", "danda", "krushnaguru", "creator", "organizer", "admin"], "description": "Compatibility alias for primaryRole" },
+        "districtId": { "type": "string", "maxLength": 64, "description": "District ID in Odisha (empty before onboarding)" },
+        "districtName": { "type": "string", "maxLength": 80, "description": "District name" },
+        "town": { "type": "string", "maxLength": 100, "description": "Town or city" },
+        "location": { "type": "string", "maxLength": 200, "description": "Formatted town and district display string" },
+        "photoURL": { "type": "string", "maxLength": 2000, "description": "Avatar image URL" },
+        "phoneNumber": { "type": "string", "maxLength": 30, "description": "Contact phone number" },
         "bio": { "type": "string", "maxLength": 500, "description": "Short bio" },
-        "onboardingCompleted": { "type": "boolean", "description": "Whether onboarding has been completed" },
-        "isVerified": { "type": "boolean", "description": "Whether identity is verified" },
-        "accountStatus": { "type": "string", "enum": ["active", "suspended"], "description": "Account status" },
-        "createdAt": { "type": "string", "description": "ISO timestamp" },
-        "updatedAt": { "type": "string", "description": "ISO timestamp" }
+        "artistId": { "type": "string", "maxLength": 128, "description": "Linked artist profile ID" },
+        "teamId": { "type": "string", "maxLength": 128, "description": "Linked team profile ID" },
+        "creatorId": { "type": "string", "maxLength": 128, "description": "Linked creator profile ID" },
+        "organizerName": { "type": "string", "maxLength": 120, "description": "Organization name for event organizers" },
+        "groupName": { "type": "string", "maxLength": 120, "description": "Troupe or group name for Kirtan, Danda, or Krushnaguru teams" },
+        "specialization": { "type": "string", "maxLength": 120, "description": "Primary art form, instrument, content focus, or cultural interest" },
+        "experience": { "type": "string", "maxLength": 80, "description": "Years of experience or background summary" },
+        "youtubeUrl": { "type": "string", "maxLength": 300, "description": "Optional HTTPS YouTube channel or performance link" },
+        "onboardingCompleted": { "type": "boolean", "description": "Whether onboarding role & location selection has been completed" },
+        "isVerified": { "type": "boolean", "description": "Server/admin-controlled verification status" },
+        "accountStatus": { "type": "string", "enum": ["active", "suspended"], "description": "Server/admin-controlled account status" },
+        "isDemo": { "type": "boolean", "description": "Whether record is demo data" },
+        "createdAt": { "type": "string", "description": "Server timestamp" },
+        "updatedAt": { "type": "string", "description": "Server timestamp" }
       },
-      "required": ["id", "email", "displayName", "primaryRole"]
+      "required": ["id", "email", "displayName", "primaryRole", "roles", "districtId", "districtName", "town", "onboardingCompleted", "isVerified", "accountStatus", "createdAt", "updatedAt"]
+    },
+    "AdminGrant": {
+      "title": "AdminGrant",
+      "description": "Server-managed registry granting platform admin authorization by Firebase Auth UID. Client writes are forbidden.",
+      "type": "object",
+      "properties": {
+        "grantedAt": { "type": "string", "description": "Server timestamp when admin access was granted" },
+        "note": { "type": "string", "maxLength": 200, "description": "Optional reason/audit note" }
+      }
     },
     "ArtistProfile": {
       "title": "ArtistProfile",
@@ -35,8 +56,8 @@
         "districtId": { "type": "string", "description": "District ID" },
         "districtName": { "type": "string", "description": "District name" },
         "town": { "type": "string", "description": "Town" },
-        "categories": { "type": "array", "items": { "type": "string" }, "description": "Categories and styles" },
-        "skills": { "type": "array", "items": { "type": "string" }, "description": "Skills and instruments" },
+        "categories": { "type": "array", "description": "Categories and styles" },
+        "skills": { "type": "array", "description": "Skills and instruments" },
         "experience": { "type": "string", "description": "Performance experience" },
         "photoURL": { "type": "string", "description": "Profile picture URL" },
         "startingPrice": { "type": "number", "description": "Starting performance fee in INR" },
@@ -62,7 +83,7 @@
         "districtId": { "type": "string", "description": "District ID" },
         "districtName": { "type": "string", "description": "District name" },
         "town": { "type": "string", "description": "Town" },
-        "categories": { "type": "array", "items": { "type": "string" }, "description": "Categories" },
+        "categories": { "type": "array", "description": "Categories" },
         "leadSinger": { "type": "string", "description": "Lead artist or Gayaka" },
         "membersCount": { "type": "number", "description": "Number of musicians/members" },
         "startingPrice": { "type": "number", "description": "Starting fee in INR" },
@@ -98,9 +119,108 @@
         "updatedAt": { "type": "string", "description": "ISO timestamp" }
       },
       "required": ["id", "requesterId", "targetId", "status"]
+    },
+    "Video": {
+      "title": "Video",
+      "description": "COATC video metadata stored in Firestore (binary MP4 files live in Firebase Storage or external YouTube/HTTPS hosts). Public users only read public + approved videos.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "maxLength": 128, "description": "Firebase Auth UID of uploader" },
+        "ownerName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "creatorId": { "type": "string", "maxLength": 128, "description": "Alias matching ownerId" },
+        "creatorName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "ownerPhotoURL": { "type": "string", "maxLength": 2000 },
+        "creatorPhotoURL": { "type": "string", "maxLength": 2000 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "districtId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "district": { "type": "string", "maxLength": 80 },
+        "town": { "type": "string", "maxLength": 100 },
+        "sourceType": { "type": "string", "enum": ["youtube", "original"] },
+        "videoUrl": { "type": "string", "maxLength": 2000 },
+        "youtubeVideoId": { "type": "string", "maxLength": 32 },
+        "thumbnailUrl": { "type": "string", "maxLength": 2000 },
+        "storagePath": { "type": "string", "maxLength": 300 },
+        "thumbnailStoragePath": { "type": "string", "maxLength": 300 },
+        "fileSize": { "type": "number", "description": "Bytes (max 20971520 = 20 MB)" },
+        "durationSeconds": { "type": "number" },
+        "visibility": { "type": "string", "enum": ["public", "private"] },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected", "removed"] },
+        "viewsCount": { "type": "number" },
+        "likesCount": { "type": "number" },
+        "sharesCount": { "type": "number" },
+        "isMonetizable": { "type": "boolean" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "ownerId", "ownerName", "creatorId", "creatorName", "title", "description", "category", "districtId", "district", "town", "sourceType", "videoUrl", "thumbnailUrl", "fileSize", "durationSeconds", "visibility", "status", "viewsCount", "likesCount", "sharesCount", "isMonetizable", "createdAt", "updatedAt"]
+    },
+    "Interaction": {
+      "title": "Interaction",
+      "description": "Per-user video like/save/view receipt records enforcing one like and one unique view per user via deterministic document IDs.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "videoId": { "type": "string", "maxLength": 128 },
+        "type": { "type": "string", "enum": ["like", "save", "view"] },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["id", "userId", "videoId", "type", "createdAt"]
+    },
+    "Report": {
+      "title": "Report",
+      "description": "Moderation and copyright reports submitted by authenticated users; readable and updatable only by admins.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "reporterId": { "type": "string", "maxLength": 128 },
+        "reporterEmail": { "type": "string", "maxLength": 200 },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "targetType": { "type": "string", "enum": ["video", "team", "artist", "creator", "user"] },
+        "reason": { "type": "string", "enum": ["copyright", "inappropriate", "fraud", "spam", "other"] },
+        "details": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["Reported", "Under Review", "Approved", "Restricted", "Removed"] },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "reporterId", "targetId", "targetType", "reason", "details", "status", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
-    "rules": "firestore.rules"
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profiles containing PII (email, phone); readable only by owner or trusted admin."
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminGrant" },
+      "description": "Trusted server-managed admin allowlist; zero client writes."
+    },
+    "/artists/{artistId}": {
+      "schema": { "$ref": "#/entities/ArtistProfile" },
+      "description": "Individual artist directory profiles."
+    },
+    "/teams/{teamId}": {
+      "schema": { "$ref": "#/entities/TeamProfile" },
+      "description": "Cultural troupe and team directory profiles."
+    },
+    "/bookings/{bookingId}": {
+      "schema": { "$ref": "#/entities/BookingEnquiry" },
+      "description": "Booking enquiries between requesters and performers."
+    },
+    "/videos/{videoId}": {
+      "schema": { "$ref": "#/entities/Video" },
+      "description": "Video metadata with owner/admin RBAC, moderation status gating, and atomic likes."
+    },
+    "/interactions/{intId}": {
+      "schema": { "$ref": "#/entities/Interaction" },
+      "description": "Per-user video likes/saves preventing duplicate likes."
+    },
+    "/reports/{reportId}": {
+      "schema": { "$ref": "#/entities/Report" },
+      "description": "User-submitted copyright/abuse reports; admin-only review."
+    }
   }
 }

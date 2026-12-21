@@ -1,167 +1,385 @@
-import React, { useEffect, useState, useRef } from 'react';
-import { Youtube, ShieldCheck, Heart, Bookmark, Share2, Sparkles, Clock, Eye, AlertTriangle } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Youtube,
+  ShieldCheck,
+  Heart,
+  Share2,
+  Flag,
+  MapPin,
+  Calendar,
+  AlertCircle,
+  Lock,
+  Film,
+  Eye,
+} from 'lucide-react';
 import { VideoContent } from '../../types';
 import { Modal } from '../common/Modal';
-import { Button, Badge } from '../common/UIComponents';
-import { useApp } from '../../context/AppContext';
-import { useAuth } from '../../context/AuthContext';
+import { Button } from '../common/UIComponents';
+import {
+  DEFAULT_VIDEO_THUMBNAIL,
+  formatFileSize,
+  formatRelativeDate,
+  formatUploadDate,
+  formatViewsCount,
+} from '../../config/media';
+import type { CreatorProfileTarget } from './CreatorProfileModal';
 
 interface VideoPlayerModalProps {
   video: VideoContent | null;
   isOpen: boolean;
   onClose: () => void;
+  liked?: boolean;
+  onLike?: (video: VideoContent) => void;
+  onShare?: (video: VideoContent) => void;
+  onReport?: (video: VideoContent) => void;
+  onOpenCreator?: (creator: CreatorProfileTarget) => void;
+  onGenuineView?: (video: VideoContent) => void;
+  relatedVideos?: VideoContent[];
+  onSelectRelated?: (video: VideoContent) => void;
 }
 
-export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ video, isOpen, onClose }) => {
-  const { recordVideoWatch, toggleLike, isLiked, toggleSave, isSaved, monetizationConfig } = useApp();
-  const { userProfile } = useAuth();
+function getInitials(name: string): string {
+  const parts = (name || 'C').trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return 'C';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+}
 
-  const [watchSeconds, setWatchSeconds] = useState(0);
-  const [hasQualified, setHasQualified] = useState(false);
-  const timerRef = useRef<any>(null);
+export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
+  video,
+  isOpen,
+  onClose,
+  liked = false,
+  onLike,
+  onShare,
+  onReport,
+  onOpenCreator,
+  onGenuineView,
+  relatedVideos = [],
+  onSelectRelated,
+}) => {
+  const [playbackError, setPlaybackError] = useState(false);
+  const [avatarFailed, setAvatarFailed] = useState(false);
+  const [brokenRelatedIds, setBrokenRelatedIds] = useState<Set<string>>(new Set());
+  const viewReportedForIdRef = useRef<string | null>(null);
+  const onGenuineViewRef = useRef(onGenuineView);
 
   useEffect(() => {
-    if (isOpen && video) {
-      setWatchSeconds(0);
-      setHasQualified(false);
+    onGenuineViewRef.current = onGenuineView;
+  }, [onGenuineView]);
 
-      timerRef.current = setInterval(() => {
-        setWatchSeconds((prev) => {
-          const next = prev + 1;
-          if (next >= monetizationConfig.minQualifiedWatchSeconds && !hasQualified) {
-            setHasQualified(true);
-          }
-          return next;
-        });
-      }, 1000);
-    } else {
-      if (timerRef.current) clearInterval(timerRef.current);
+  useEffect(() => {
+    setPlaybackError(false);
+    setAvatarFailed(false);
+    viewReportedForIdRef.current = null;
+  }, [video?.id, isOpen]);
+
+  // For YouTube embeds, count a genuine view only after 4 seconds of intentional viewing
+  // inside the open player modal (no autoplay, cleared cleanly on close or video switch).
+  useEffect(() => {
+    if (!isOpen || !video || video.sourceType !== 'youtube' || !onGenuineViewRef.current) {
+      return;
     }
-
+    const targetVideo = video;
+    const timer = window.setTimeout(() => {
+      if (viewReportedForIdRef.current !== targetVideo.id) {
+        viewReportedForIdRef.current = targetVideo.id;
+        onGenuineViewRef.current?.(targetVideo);
+      }
+    }, 4000);
     return () => {
-      if (timerRef.current) clearInterval(timerRef.current);
+      window.clearTimeout(timer);
     };
-  }, [isOpen, video]);
+  }, [isOpen, video?.id, video?.sourceType]);
 
   if (!video) return null;
 
-  const handleClose = () => {
-    // Record watch metrics into state when viewer closes or finishes
-    if (watchSeconds > 2) {
-      recordVideoWatch(video.id, watchSeconds, userProfile?.id);
+  const creatorLabel = video.ownerName || video.creatorName || 'COATC Member';
+  const creatorAvatar = video.creatorPhotoURL || '';
+  const locationLabel = [video.town, video.district].filter(Boolean).join(', ');
+
+  const handleHtml5Play = () => {
+    if (viewReportedForIdRef.current !== video.id) {
+      viewReportedForIdRef.current = video.id;
+      onGenuineView?.(video);
     }
-    if (timerRef.current) clearInterval(timerRef.current);
-    onClose();
   };
 
-  const liked = userProfile ? isLiked(video.id, userProfile.id) : false;
-  const saved = userProfile ? isSaved(video.id, userProfile.id) : false;
+  const handleOpenCreator = () => {
+    if (!onOpenCreator) return;
+    onOpenCreator({
+      ownerId: video.ownerId || video.creatorId || '',
+      ownerName: creatorLabel,
+      photoURL: creatorAvatar || undefined,
+      district: video.district,
+      town: video.town,
+    });
+  };
+
+  const handleShare = () => {
+    if (onShare) {
+      onShare(video);
+      return;
+    }
+    const shareUrl = `${window.location.origin}${window.location.pathname}`;
+    if (navigator.share) {
+      navigator
+        .share({
+          title: video.title,
+          text: `Watch on COATC: ${video.title}`,
+          url: shareUrl,
+        })
+        .catch(() => {});
+    } else {
+      navigator.clipboard?.writeText(shareUrl).catch(() => {});
+    }
+  };
+
+  const hasRelated = relatedVideos.length > 0 && Boolean(onSelectRelated);
 
   return (
-    <Modal isOpen={isOpen} onClose={handleClose} title={video.title} maxWidth="xl">
-      <div className="space-y-4">
-        {/* Video Player Display */}
-        <div className="relative aspect-video w-full bg-black rounded-xl overflow-hidden shadow-inner">
-          {video.sourceType === 'youtube' && video.youtubeVideoId ? (
-            <iframe
-              src={`https://www.youtube.com/embed/${video.youtubeVideoId}?autoplay=1&rel=0`}
-              title={video.title}
-              className="w-full h-full border-0"
-              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-              allowFullScreen
-            />
+    <Modal
+      isOpen={isOpen}
+      onClose={onClose}
+      title={video.title}
+      maxWidth={hasRelated ? '6xl' : '4xl'}
+    >
+      <div
+        className={`grid grid-cols-1 gap-5 ${
+          hasRelated ? 'lg:grid-cols-3 lg:gap-6' : ''
+        }`}
+      >
+        {/* Main Player Column */}
+        <div className={hasRelated ? 'lg:col-span-2 space-y-4 min-w-0' : 'space-y-4 min-w-0'}>
+          {/* Responsive 16:9 Player — preload="none" & no autoPlay saves mobile data */}
+          <div className="relative aspect-video w-full bg-black rounded-xl overflow-hidden shadow-inner">
+            {video.sourceType === 'youtube' && video.youtubeVideoId ? (
+              <iframe
+                key={video.youtubeVideoId}
+                src={`https://www.youtube.com/embed/${video.youtubeVideoId}?rel=0`}
+                title={video.title}
+                className="w-full h-full border-0"
+                allow="accelerometer; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                allowFullScreen
+              />
+            ) : playbackError ? (
+              <div className="w-full h-full flex flex-col items-center justify-center p-6 text-center text-stone-200 space-y-2">
+                <AlertCircle className="w-8 h-8 text-amber-400" />
+                <p className="text-xs font-bold">Unable to stream this video</p>
+                <p className="text-[11px] text-stone-400 max-w-sm">
+                  The video file may have been removed, blocked by permissions, or uses an unsupported format.
+                </p>
+              </div>
+            ) : (
+              <video
+                key={video.videoUrl}
+                src={video.videoUrl}
+                poster={video.thumbnailUrl || DEFAULT_VIDEO_THUMBNAIL}
+                controls
+                playsInline
+                preload="none"
+                onPlay={handleHtml5Play}
+                onError={() => setPlaybackError(true)}
+                className="w-full h-full object-contain"
+              />
+            )}
+          </div>
+
+          {/* Title & Inline Metadata */}
+          <div className="space-y-2">
+            <h2 className="font-display font-bold text-base sm:text-lg text-stone-900 leading-snug">
+              {video.title}
+            </h2>
+
+            <div className="flex items-center gap-x-2 gap-y-1 text-xs text-stone-500 flex-wrap tabular-nums">
+              <span className="inline-flex items-center gap-1 font-semibold text-stone-700">
+                <Eye className="w-3.5 h-3.5 text-stone-400" />
+                {formatViewsCount(video.viewsCount)}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className="inline-flex items-center gap-1">
+                <Calendar className="w-3.5 h-3.5 text-stone-400" />
+                {formatUploadDate(video.createdAt)}
+              </span>
+              {video.category && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span>{video.category}</span>
+                </>
+              )}
+              {locationLabel && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="inline-flex items-center gap-1">
+                    <MapPin className="w-3.5 h-3.5 text-stone-400" />
+                    {locationLabel}
+                  </span>
+                </>
+              )}
+              {video.visibility === 'private' && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="inline-flex items-center gap-1 text-stone-800 font-semibold">
+                    <Lock className="w-3 h-3" />
+                    Private
+                  </span>
+                </>
+              )}
+            </div>
+          </div>
+
+          {/* Clickable Creator Row & Engagement Actions */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 py-3 border-y border-stone-100">
+            <button
+              type="button"
+              onClick={handleOpenCreator}
+              disabled={!onOpenCreator}
+              className={`flex items-center gap-3 text-left min-w-0 group ${
+                onOpenCreator ? 'cursor-pointer' : 'cursor-default'
+              }`}
+            >
+              <div className="w-10 h-10 rounded-full overflow-hidden bg-gradient-to-br from-amber-600 to-amber-800 text-white font-display font-bold text-xs flex items-center justify-center shrink-0">
+                {creatorAvatar && !avatarFailed ? (
+                  <img
+                    src={creatorAvatar}
+                    alt={creatorLabel}
+                    referrerPolicy="no-referrer"
+                    onError={() => setAvatarFailed(true)}
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <span>{getInitials(creatorLabel)}</span>
+                )}
+              </div>
+              <div className="min-w-0">
+                <p
+                  className={`font-display font-bold text-sm text-stone-900 truncate ${
+                    onOpenCreator ? 'group-hover:text-amber-700 group-hover:underline' : ''
+                  }`}
+                >
+                  {creatorLabel}
+                </p>
+                <p className="text-[11px] text-stone-500 truncate">
+                  {onOpenCreator ? 'View creator profile & videos' : video.district || 'COATC Member'}
+                </p>
+              </div>
+            </button>
+
+            <div className="flex items-center gap-2 flex-wrap">
+              {onLike && (
+                <Button
+                  variant={liked ? 'primary' : 'outline'}
+                  size="sm"
+                  onClick={() => onLike(video)}
+                  className="min-h-[40px] flex items-center gap-1.5 tabular-nums"
+                >
+                  <Heart className={`w-3.5 h-3.5 ${liked ? 'fill-white' : ''}`} />
+                  <span>{video.likesCount || 0}</span>
+                </Button>
+              )}
+
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={handleShare}
+                className="min-h-[40px] flex items-center gap-1.5"
+              >
+                <Share2 className="w-3.5 h-3.5" />
+                <span>Share</span>
+              </Button>
+
+              {onReport && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => onReport(video)}
+                  className="min-h-[40px] flex items-center gap-1.5 text-rose-600 border-rose-200 hover:bg-rose-50"
+                >
+                  <Flag className="w-3.5 h-3.5" />
+                  <span>Report</span>
+                </Button>
+              )}
+            </div>
+          </div>
+
+          {/* Description */}
+          {video.description && (
+            <div className="text-xs text-stone-700 leading-relaxed bg-stone-50 p-3.5 rounded-xl border border-stone-100 whitespace-pre-wrap">
+              {video.description}
+            </div>
+          )}
+
+          {/* Bandwidth & Source Notice */}
+          {video.sourceType === 'youtube' ? (
+            <p className="text-[11px] text-stone-500 flex items-center gap-1.5">
+              <Youtube className="w-3.5 h-3.5 text-red-600 shrink-0" />
+              <span>Streams via YouTube with zero COATC storage bandwidth cost.</span>
+            </p>
           ) : (
-            <video
-              src={video.videoUrl}
-              poster={video.thumbnailUrl}
-              controls
-              autoPlay
-              className="w-full h-full object-contain"
-            />
+            <p className="text-[11px] text-stone-500 flex items-center gap-1.5">
+              <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+              <span>
+                Direct MP4 stream. Auto-download is disabled to save mobile data
+                {video.fileSize && video.fileSize > 0 ? ` (${formatFileSize(video.fileSize)})` : ''}.
+              </span>
+            </p>
           )}
         </div>
 
-        {/* Real-time Qualified View & Anti-Fraud Tracker Bar */}
-        <div className="bg-stone-50 p-3 rounded-xl border border-stone-200 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs">
-          <div className="flex items-center gap-2">
-            <Clock className="w-4 h-4 text-amber-600" />
-            <span>
-              Session Watch Time:{' '}
-              <strong className="text-stone-900 font-mono">{watchSeconds}s</strong>
-            </span>
-          </div>
-
-          <div className="flex items-center gap-2">
-            {hasQualified ? (
-              <span className="bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full font-bold flex items-center gap-1">
-                <Sparkles className="w-3.5 h-3.5 text-emerald-600" />
-                Qualified View Triggered ({monetizationConfig.minQualifiedWatchSeconds}s threshold passed)
-              </span>
-            ) : (
-              <span className="text-stone-500 flex items-center gap-1">
-                <span className="w-2 h-2 rounded-full bg-amber-500 animate-pulse" />
-                Watching towards Qualified View ({watchSeconds}/{monetizationConfig.minQualifiedWatchSeconds}s)
-              </span>
-            )}
-          </div>
-        </div>
-
-        {/* Video Source Transparency Disclaimer */}
-        {video.sourceType === 'youtube' ? (
-          <div className="p-2.5 bg-blue-50 border border-blue-200 text-blue-900 text-xs rounded-xl flex items-start gap-2">
-            <Youtube className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
-            <div>
-              <strong className="font-semibold">YouTube Embedded Video:</strong> Broadcasted via official player embed. COATC respects YouTube guidelines; in-app views on embedded YouTube content do not generate COATC Creator Rewards.
+        {/* Related Videos Column (Right sidebar on desktop, stacked below on mobile) */}
+        {hasRelated && (
+          <aside className="space-y-3 lg:border-l lg:border-stone-100 lg:pl-5">
+            <h3 className="font-display font-bold text-sm text-stone-900">
+              Related Videos
+            </h3>
+            <div className="space-y-2.5 lg:max-h-[540px] lg:overflow-y-auto lg:pr-1">
+              {relatedVideos.map((rel) => {
+                const isBroken = brokenRelatedIds.has(rel.id) || !rel.thumbnailUrl;
+                const relCreator = rel.ownerName || rel.creatorName || 'COATC Member';
+                return (
+                  <button
+                    key={rel.id}
+                    type="button"
+                    onClick={() => onSelectRelated?.(rel)}
+                    className="w-full text-left flex gap-2.5 group rounded-xl p-1.5 -mx-1.5 hover:bg-stone-50 transition-colors"
+                  >
+                    <div className="relative w-36 aspect-video rounded-lg overflow-hidden bg-stone-900 shrink-0">
+                      {!isBroken ? (
+                        <img
+                          src={rel.thumbnailUrl}
+                          alt={rel.title}
+                          loading="lazy"
+                          referrerPolicy="no-referrer"
+                          onError={() =>
+                            setBrokenRelatedIds((prev) => {
+                              const next = new Set(prev);
+                              next.add(rel.id);
+                              return next;
+                            })
+                          }
+                          className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                        />
+                      ) : (
+                        <div className="w-full h-full bg-stone-800 flex items-center justify-center text-stone-500">
+                          <Film className="w-5 h-5" />
+                        </div>
+                      )}
+                    </div>
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <p className="font-display font-semibold text-xs text-stone-900 group-hover:text-amber-700 line-clamp-2 leading-snug">
+                        {rel.title}
+                      </p>
+                      <p className="text-[11px] text-stone-500 truncate">{relCreator}</p>
+                      <p className="text-[10px] text-stone-400 tabular-nums">
+                        {formatViewsCount(rel.viewsCount)} · {formatRelativeDate(rel.createdAt)}
+                      </p>
+                    </div>
+                  </button>
+                );
+              })}
             </div>
-          </div>
-        ) : (
-          <div className="p-2.5 bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs rounded-xl flex items-start gap-2">
-            <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-            <div>
-              <strong className="font-semibold">Direct Original Upload:</strong> Uploaded directly to COATC by {video.creatorName}. Eligible for COATC Creator Rewards Pool allocation based on qualified viewer engagement.
-            </div>
-          </div>
+          </aside>
         )}
-
-        {/* Creator Info & Action Row */}
-        <div className="flex items-center justify-between pt-2 border-t border-stone-100 flex-wrap gap-3">
-          <div className="flex items-center gap-2.5">
-            <img
-              src={video.creatorPhotoURL || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=100&q=80'}
-              alt={video.creatorName}
-              className="w-10 h-10 rounded-full object-cover border border-amber-300"
-            />
-            <div>
-              <h5 className="font-bold text-sm text-stone-900">{video.creatorName}</h5>
-              <p className="text-[11px] text-stone-500">{video.category}</p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <Button
-              variant={liked ? 'primary' : 'outline'}
-              size="sm"
-              onClick={() => userProfile && toggleLike(video.id, userProfile.id)}
-            >
-              <Heart className={`w-3.5 h-3.5 ${liked ? 'fill-white' : ''}`} />
-              <span>{video.likesCount + (liked ? 1 : 0)} Likes</span>
-            </Button>
-
-            <Button
-              variant={saved ? 'secondary' : 'outline'}
-              size="sm"
-              onClick={() => userProfile && toggleSave(video.id, userProfile.id)}
-            >
-              <Bookmark className={`w-3.5 h-3.5 ${saved ? 'fill-current' : ''}`} />
-              <span>Save</span>
-            </Button>
-          </div>
-        </div>
-
-        {/* Video Description */}
-        <p className="text-xs text-stone-600 leading-relaxed bg-stone-50 p-3 rounded-xl border border-stone-100">
-          {video.description}
-        </p>
       </div>
     </Modal>
   );

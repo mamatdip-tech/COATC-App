@@ -27,6 +27,10 @@ export interface UserProfile {
   teamId?: string;
   creatorId?: string;
   organizerName?: string;
+  groupName?: string;
+  specialization?: string;
+  experience?: string;
+  youtubeUrl?: string;
   onboardingCompleted: boolean;
   isVerified: boolean;
   accountStatus: 'active' | 'suspended';
@@ -141,18 +145,30 @@ export interface CreatorProfile {
 }
 
 export type VideoSourceType = 'youtube' | 'original';
+export type VideoVisibility = 'public' | 'private';
+export type VideoModerationStatus = 'pending' | 'approved' | 'rejected' | 'removed';
 
 export interface VideoContent {
   id: string;
   creatorId: string;
   creatorName: string;
   creatorPhotoURL?: string;
+  ownerId?: string;
+  ownerName?: string;
   title: string;
   description: string;
   sourceType: VideoSourceType;
   videoUrl: string;
   youtubeVideoId?: string;
   thumbnailUrl: string;
+  storagePath?: string;
+  thumbnailStoragePath?: string;
+  fileSize?: number;
+  districtId?: string;
+  district?: string;
+  town?: string;
+  visibility?: VideoVisibility;
+  status?: VideoModerationStatus;
   category: string;
   durationSeconds: number;
   viewsCount: number;

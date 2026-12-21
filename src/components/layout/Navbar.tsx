@@ -14,8 +14,7 @@ import {
   Coins,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
-import { UserRole } from '../../types';
-import { translations, Language } from '../../utils/localization';
+import { Language } from '../../utils/localization';
 import BRAND_CONFIG from '../../config/brand';
 
 interface NavbarProps {
@@ -33,23 +32,11 @@ export const Navbar: React.FC<NavbarProps> = ({
   onToggleLang,
   onOpenAuth,
 }) => {
-  const { userProfile, logout, loginAsDemoUser } = useAuth();
-  const t = translations[lang];
-
-  const demoRoles: { role: UserRole; label: string }[] = [
-    { role: 'fan', label: 'Fan' },
-    { role: 'artist', label: 'Artist' },
-    { role: 'kirtan_team', label: 'Kirtan' },
-    { role: 'danda', label: 'Danda' },
-    { role: 'krushnaguru', label: 'Krushnaguru' },
-    { role: 'creator', label: 'Creator' },
-    { role: 'organizer', label: 'Organizer' },
-    { role: 'admin', label: 'Admin' },
-  ];
+  const { userProfile, isAdmin, logout } = useAuth();
 
   return (
     <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-stone-200/80">
-      {/* Top Banner Notice & Persona Switcher */}
+      {/* Top Banner Notice & Language Switcher */}
       <div className="bg-amber-800 text-amber-50 px-4 py-1.5 text-xs font-medium">
         <div className="max-w-7xl mx-auto flex items-center justify-between gap-2 flex-wrap">
           <div className="flex items-center gap-1.5 truncate">
@@ -58,24 +45,9 @@ export const Navbar: React.FC<NavbarProps> = ({
           </div>
 
           <div className="flex items-center gap-2 shrink-0 text-xs">
-            <span className="hidden lg:inline text-amber-200/80">Demo Persona:</span>
-            <div className="flex items-center gap-1 overflow-x-auto py-0.5">
-              {demoRoles.map((item) => (
-                <button
-                  key={item.role}
-                  onClick={() => loginAsDemoUser(item.role)}
-                  className={`px-1.5 py-0.5 rounded text-[10px] font-semibold transition-colors ${
-                    userProfile?.primaryRole === item.role || userProfile?.role === item.role
-                      ? 'bg-white text-amber-950 shadow-xs'
-                      : 'bg-amber-900/60 hover:bg-amber-700 text-amber-100'
-                  }`}
-                  title={`Test as ${item.label}`}
-                >
-                  {item.label}
-                </button>
-              ))}
-            </div>
-
+            <span className="hidden sm:inline text-amber-200/90 text-[11px]">
+              {BRAND_CONFIG.tagline}
+            </span>
             {/* Language Toggle */}
             <button
               onClick={onToggleLang}
@@ -149,6 +121,16 @@ export const Navbar: React.FC<NavbarProps> = ({
             Teams
           </button>
           <button
+            onClick={() => onSelectTab('videos')}
+            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+              currentTab === 'videos'
+                ? 'bg-white text-stone-900 shadow-xs'
+                : 'text-stone-600 hover:text-stone-900'
+            }`}
+          >
+            Videos
+          </button>
+          <button
             onClick={() => onSelectTab('creators')}
             className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
               currentTab === 'creators'
@@ -187,26 +169,38 @@ export const Navbar: React.FC<NavbarProps> = ({
             <div className="flex items-center gap-2">
               <button
                 onClick={() => onSelectTab('dashboard')}
+                title="Open Dashboard & Edit Profile Settings"
+                aria-label="Open Dashboard and Edit Profile Settings"
                 className={`flex items-center gap-2 p-1.5 sm:px-3 sm:py-1.5 rounded-xl border transition-all text-xs ${
                   currentTab === 'dashboard'
                     ? 'border-amber-600 bg-amber-50 text-amber-900 font-bold'
                     : 'border-stone-200 hover:border-stone-300 text-stone-700'
                 }`}
               >
-                <div className="w-6 h-6 rounded-lg bg-amber-600 text-white flex items-center justify-center font-bold text-xs">
-                  {userProfile.displayName?.charAt(0) || 'U'}
-                </div>
+                {userProfile.photoURL ? (
+                  <img
+                    src={userProfile.photoURL}
+                    alt={userProfile.displayName}
+                    className="w-6 h-6 rounded-lg object-cover shrink-0"
+                  />
+                ) : (
+                  <div className="w-6 h-6 rounded-lg bg-amber-600 text-white flex items-center justify-center font-bold text-xs shrink-0">
+                    {userProfile.displayName?.charAt(0)?.toUpperCase() || 'U'}
+                  </div>
+                )}
                 <div className="hidden sm:block text-left">
                   <div className="font-semibold text-stone-900 leading-none truncate max-w-[110px]">
                     {userProfile.displayName}
                   </div>
                   <div className="text-[10px] text-amber-700 capitalize font-medium">
-                    {userProfile.primaryRole?.replace('_', ' ') || userProfile.role || 'Member'}
+                    {userProfile.onboardingCompleted
+                      ? userProfile.primaryRole?.replace('_', ' ') || 'Member'
+                      : 'Setup pending'}
                   </div>
                 </div>
               </button>
 
-              {userProfile.primaryRole === 'admin' && (
+              {isAdmin && (
                 <button
                   onClick={() => onSelectTab('admin')}
                   className={`p-2 rounded-xl border text-xs font-bold transition-all flex items-center gap-1 ${
@@ -222,7 +216,7 @@ export const Navbar: React.FC<NavbarProps> = ({
               )}
 
               <button
-                onClick={logout}
+                onClick={() => void logout()}
                 className="p-2 text-stone-400 hover:text-stone-700 rounded-xl hover:bg-stone-100"
                 title="Log Out"
               >

@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useContext, useEffect, useRef, useState, useCallback } from 'react';
 import {
   User,
   onAuthStateChanged,
@@ -6,19 +6,63 @@ import {
   createUserWithEmailAndPassword,
   signOut,
   signInWithPopup,
+  updateProfile,
+  sendEmailVerification,
+  sendPasswordResetEmail,
 } from 'firebase/auth';
-import { doc, getDoc, setDoc } from 'firebase/firestore';
-import { auth, db, googleProvider } from '../services/firebase';
+import { doc, getDoc, setDoc, updateDoc, serverTimestamp, Timestamp } from 'firebase/firestore';
+import {
+  auth,
+  db,
+  googleProvider,
+  handleFirestoreError,
+  getFriendlyAuthError,
+  isPublicSignupRole,
+  OperationType,
+} from '../services/firebase';
 import { UserProfile, UserRole } from '../types';
 import { getDistrictById, getTownsForDistrict } from '../config/districts';
 
-const ADMIN_EMAIL = 'mamatdip@gmail.com';
+export interface ProfileUpdateInput {
+  displayName: string;
+  photoURL?: string;
+  phoneNumber?: string;
+  bio?: string;
+  districtId: string;
+  town: string;
+  organizerName?: string;
+  groupName?: string;
+  specialization?: string;
+  experience?: string;
+  youtubeUrl?: string;
+}
+
+function validateSafeHttpsUrl(value: string, label: string, maxLength: number): string {
+  const trimmed = value.trim();
+  if (!trimmed) return '';
+  if (trimmed.length > maxLength) {
+    throw new Error(`${label} must be ${maxLength} characters or fewer.`);
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error(`Please enter a valid HTTPS URL for ${label}.`);
+  }
+  if (parsed.protocol !== 'https:') {
+    throw new Error(`${label} must start with https://`);
+  }
+  return trimmed;
+}
 
 interface AuthContextType {
   currentUser: User | null;
   userProfile: UserProfile | null;
+  isAdmin: boolean;
+  authReady: boolean;
   loading: boolean;
-  loginAsDemoUser: (role: UserRole) => Promise<void>;
+  authError: string | null;
+  clearAuthError: () => void;
   signUpWithEmail: (
     email: string,
     pass: string,
@@ -28,217 +72,220 @@ interface AuthContextType {
     town: string
   ) => Promise<void>;
   signInWithEmail: (email: string, pass: string) => Promise<void>;
-  signInWithGoogle: () => Promise<void>;
+  signInWithGoogle: () => Promise<UserProfile>;
   logout: () => Promise<void>;
-  updateRoleAndLocation: (
-    role: UserRole,
+  completeOnboarding: (
+    primaryRole: UserRole,
     districtId: string,
     town: string,
-    additional?: Partial<UserProfile>
+    displayName?: string
   ) => Promise<void>;
+  updateProfileDetails: (data: ProfileUpdateInput) => Promise<void>;
+  sendVerificationEmail: () => Promise<void>;
+  refreshAuthUser: () => Promise<void>;
+  sendPasswordReset: (email: string) => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
+function toISOStringSafe(value: unknown): string {
+  if (value instanceof Timestamp) {
+    return value.toDate().toISOString();
+  }
+  if (typeof value === 'object' && value !== null && 'toDate' in value && typeof (value as { toDate?: unknown }).toDate === 'function') {
+    return (value as { toDate: () => Date }).toDate().toISOString();
+  }
+  if (typeof value === 'string' && value.length > 0) {
+    return value;
+  }
+  return new Date().toISOString();
+}
+
+function normalizeUserDoc(uid: string, raw: Record<string, unknown>, fallbackEmail?: string | null): UserProfile {
+  const primaryRole = (raw.primaryRole || raw.role || 'fan') as UserRole;
+  const rawRoles = Array.isArray(raw.roles) ? (raw.roles as UserRole[]) : [primaryRole];
+  const districtId = typeof raw.districtId === 'string' ? raw.districtId : '';
+  const districtObj = districtId ? getDistrictById(districtId) : undefined;
+  const districtName =
+    typeof raw.districtName === 'string' && raw.districtName
+      ? raw.districtName
+      : districtObj?.name || '';
+  const town = typeof raw.town === 'string' ? raw.town : '';
+
+  return {
+    id: typeof raw.id === 'string' ? raw.id : uid,
+    email: typeof raw.email === 'string' ? raw.email : fallbackEmail || '',
+    displayName: typeof raw.displayName === 'string' && raw.displayName ? raw.displayName : 'COATC Member',
+    photoURL: typeof raw.photoURL === 'string' && raw.photoURL ? raw.photoURL : undefined,
+    phoneNumber: typeof raw.phoneNumber === 'string' ? raw.phoneNumber : undefined,
+    primaryRole,
+    roles: rawRoles,
+    districtId,
+    districtName,
+    town,
+    bio: typeof raw.bio === 'string' ? raw.bio : undefined,
+    artistId: typeof raw.artistId === 'string' ? raw.artistId : undefined,
+    teamId: typeof raw.teamId === 'string' ? raw.teamId : undefined,
+    creatorId: typeof raw.creatorId === 'string' ? raw.creatorId : undefined,
+    organizerName: typeof raw.organizerName === 'string' ? raw.organizerName : undefined,
+    groupName: typeof raw.groupName === 'string' ? raw.groupName : undefined,
+    specialization: typeof raw.specialization === 'string' ? raw.specialization : undefined,
+    experience: typeof raw.experience === 'string' ? raw.experience : undefined,
+    youtubeUrl: typeof raw.youtubeUrl === 'string' ? raw.youtubeUrl : undefined,
+    onboardingCompleted: Boolean(raw.onboardingCompleted),
+    isVerified: Boolean(raw.isVerified),
+    accountStatus: raw.accountStatus === 'suspended' ? 'suspended' : 'active',
+    isDemo: raw.isDemo === true ? true : undefined,
+    createdAt: toISOStringSafe(raw.createdAt),
+    updatedAt: toISOStringSafe(raw.updatedAt),
+    role: primaryRole,
+    location:
+      typeof raw.location === 'string' && raw.location
+        ? raw.location
+        : town && districtName
+        ? `${town}, ${districtName}`
+        : districtName || town || '',
+  };
+}
+
+function buildInitialNewUserDoc(user: User) {
+  const email = user.email || '';
+  const displayName = (user.displayName || email.split('@')[0] || 'COATC Member').trim().slice(0, 120);
+  const payload: Record<string, unknown> = {
+    id: user.uid,
+    email,
+    displayName,
+    primaryRole: 'fan',
+    roles: ['fan'],
+    role: 'fan',
+    districtId: '',
+    districtName: '',
+    town: '',
+    location: '',
+    onboardingCompleted: false,
+    isVerified: false,
+    accountStatus: 'active',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  if (user.photoURL && user.photoURL.length <= 2000) {
+    payload.photoURL = user.photoURL;
+  }
+  return payload;
+}
+
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [currentUser, setCurrentUser] = useState<User | null>(null);
-  const [userProfile, setUserProfile] = useState<UserProfile | null>(() => {
-    const saved = localStorage.getItem('coatc_user_profile');
-    if (saved) {
+  const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
+  const [isAdmin, setIsAdmin] = useState<boolean>(false);
+  const [authReady, setAuthReady] = useState<boolean>(false);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [authError, setAuthError] = useState<string | null>(null);
+
+  // Prevents onAuthStateChanged from racing with email signup before the user's chosen role doc is written
+  const signupInProgressRef = useRef<boolean>(false);
+  // Deduplicates concurrent get/create calls for the same UID during popup sign-in
+  const profileLoadPromiseRef = useRef<{ uid: string; promise: Promise<UserProfile> } | null>(null);
+
+  const clearAuthError = useCallback(() => setAuthError(null), []);
+
+  const checkServerAdminGrant = useCallback(async (uid: string): Promise<boolean> => {
+    try {
+      const adminSnap = await getDoc(doc(db, 'admins', uid));
+      return adminSnap.exists();
+    } catch {
+      return false;
+    }
+  }, []);
+
+  // Fetches existing user doc without overwriting it; creates an initial pre-onboarding doc ONLY if absent.
+  const loadOrCreateUserProfile = useCallback(async (user: User): Promise<UserProfile> => {
+    if (profileLoadPromiseRef.current?.uid === user.uid) {
+      return profileLoadPromiseRef.current.promise;
+    }
+
+    const promise = (async () => {
+      const userRef = doc(db, 'users', user.uid);
+      let snap;
       try {
-        return JSON.parse(saved);
-      } catch {
-        return null;
+        snap = await getDoc(userRef);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.GET, `users/${user.uid}`);
+      }
+
+      if (snap.exists()) {
+        // Preserve ALL existing user roles, district, town, verification and profile data.
+        return normalizeUserDoc(user.uid, snap.data() as Record<string, unknown>, user.email);
+      }
+
+      // Brand-new Firebase Auth account with no Firestore profile yet.
+      const initialDoc = buildInitialNewUserDoc(user);
+      try {
+        await setDoc(userRef, initialDoc);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `users/${user.uid}`);
+      }
+
+      return normalizeUserDoc(user.uid, {
+        ...initialDoc,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      }, user.email);
+    })();
+
+    profileLoadPromiseRef.current = { uid: user.uid, promise };
+    try {
+      return await promise;
+    } finally {
+      if (profileLoadPromiseRef.current?.uid === user.uid) {
+        profileLoadPromiseRef.current = null;
       }
     }
-    return null;
-  });
-  const [loading, setLoading] = useState<boolean>(true);
+  }, []);
 
   useEffect(() => {
+    // Purge any legacy client-side demo/localStorage auth session from earlier builds
+    try {
+      localStorage.removeItem('coatc_user_profile');
+    } catch {
+      // ignore storage errors
+    }
+
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
       setCurrentUser(user);
-      if (user) {
-        try {
-          const userDoc = await getDoc(doc(db, 'users', user.uid));
-          const isAdmin = user.email?.toLowerCase() === ADMIN_EMAIL.toLowerCase();
-
-          if (userDoc.exists()) {
-            const profile = userDoc.data() as UserProfile;
-            if (isAdmin && profile.primaryRole !== 'admin') {
-              profile.primaryRole = 'admin';
-              profile.roles = Array.from(new Set([...(profile.roles || []), 'admin']));
-            }
-            setUserProfile(profile);
-            localStorage.setItem('coatc_user_profile', JSON.stringify(profile));
-          } else {
-            const districtObj = getDistrictById('khordha');
-            const newProf: UserProfile = {
-              id: user.uid,
-              email: user.email || 'user@coatc.org',
-              displayName: user.displayName || (isAdmin ? 'Dibya Charan Dip' : 'Odisha Member'),
-              primaryRole: isAdmin ? 'admin' : 'fan',
-              roles: [isAdmin ? 'admin' : 'fan'],
-              districtId: 'khordha',
-              districtName: districtObj ? districtObj.name : 'Khordha',
-              town: 'Bhubaneswar',
-              photoURL: user.photoURL || undefined,
-              onboardingCompleted: isAdmin,
-              isVerified: isAdmin,
-              accountStatus: 'active',
-              createdAt: new Date().toISOString(),
-              updatedAt: new Date().toISOString(),
-            };
-            try {
-              await setDoc(doc(db, 'users', user.uid), newProf);
-            } catch (err) {
-              console.warn('Could not save user doc to Firestore:', err);
-            }
-            setUserProfile(newProf);
-            localStorage.setItem('coatc_user_profile', JSON.stringify(newProf));
-          }
-        } catch (e) {
-          console.warn('Could not fetch user profile from Firestore:', e);
-        }
+      if (!user) {
+        setUserProfile(null);
+        setIsAdmin(false);
+        setAuthReady(true);
+        setLoading(false);
+        return;
       }
-      setLoading(false);
+
+      // Skip auto-creation while signUpWithEmail is writing the user's selected role & district profile
+      if (signupInProgressRef.current) {
+        return;
+      }
+
+      try {
+        const [profile, adminStatus] = await Promise.all([
+          loadOrCreateUserProfile(user),
+          checkServerAdminGrant(user.uid),
+        ]);
+        setUserProfile(profile);
+        setIsAdmin(adminStatus);
+        setAuthError(null);
+      } catch (err) {
+        setUserProfile(null);
+        setIsAdmin(false);
+        setAuthError(getFriendlyAuthError(err));
+      } finally {
+        setAuthReady(true);
+        setLoading(false);
+      }
     });
 
     return () => unsubscribe();
-  }, []);
-
-  const loginAsDemoUser = async (role: UserRole) => {
-    setLoading(true);
-    let name = 'Fan / Community Member';
-    let teamId: string | undefined;
-    let artistId: string | undefined;
-    let creatorId: string | undefined;
-    let districtId = 'khordha';
-    let districtName = 'Khordha';
-    let town = 'Bhubaneswar';
-
-    switch (role) {
-      case 'artist':
-        name = 'Pandit Biswanath Dash (Individual Artist)';
-        artistId = 'artist-1';
-        districtId = 'puri';
-        districtName = 'Puri';
-        town = 'Puri';
-        break;
-      case 'kirtan_team':
-        name = 'Sri Jagannath Sankirtan Mandala (Lead)';
-        teamId = 'team-1';
-        districtId = 'puri';
-        districtName = 'Puri';
-        town = 'Puri';
-        break;
-      case 'danda':
-        name = 'Maa Danda Kali Sanskrutika Kaladala (Lead)';
-        teamId = 'team-5';
-        districtId = 'ganjam';
-        districtName = 'Ganjam';
-        town = 'Polasara';
-        break;
-      case 'krushnaguru':
-        name = 'Sri Krushnaguru Bhakti Sansad (Lead)';
-        teamId = 'team-6';
-        districtId = 'nayagarh';
-        districtName = 'Nayagarh';
-        town = 'Nayagarh';
-        break;
-      case 'creator':
-        name = 'Dibyashree Mohapatra (Creator / YouTuber)';
-        creatorId = 'creator-1';
-        districtId = 'khordha';
-        districtName = 'Khordha';
-        town = 'Bhubaneswar';
-        break;
-      case 'organizer':
-        name = 'Puri Heritage Samiti (Organizer)';
-        districtId = 'puri';
-        districtName = 'Puri';
-        town = 'Puri';
-        break;
-      case 'admin':
-        name = 'Dibya Charan Dip (Platform Admin)';
-        districtId = 'khordha';
-        districtName = 'Khordha';
-        town = 'Bhubaneswar';
-        break;
-      default:
-        name = 'Odisha Cultural Enthusiast (Fan)';
-        districtId = 'cuttack';
-        districtName = 'Cuttack';
-        town = 'Cuttack';
-        break;
-    }
-
-    const demoProfile: UserProfile = {
-      id: `demo-${role}-${Date.now().toString().slice(-4)}`,
-      email: role === 'admin' ? ADMIN_EMAIL : `${role}@coatc.org`,
-      displayName: name,
-      primaryRole: role,
-      roles: [role],
-      districtId,
-      districtName,
-      town,
-      artistId,
-      teamId,
-      creatorId,
-      onboardingCompleted: true,
-      isVerified: true,
-      accountStatus: 'active',
-      isDemo: true,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-      role, // compatibility
-      location: town, // compatibility
-    };
-
-    setUserProfile(demoProfile);
-    localStorage.setItem('coatc_user_profile', JSON.stringify(demoProfile));
-    setLoading(false);
-  };
-
-  const signInWithGoogle = async () => {
-    setLoading(true);
-    try {
-      const res = await signInWithPopup(auth, googleProvider);
-      const user = res.user;
-      const isAdmin = user.email?.toLowerCase() === ADMIN_EMAIL.toLowerCase();
-      const districtObj = getDistrictById('khordha');
-      const profile: UserProfile = {
-        id: user.uid,
-        email: user.email || 'user@coatc.org',
-        displayName: user.displayName || (isAdmin ? 'Dibya Charan Dip' : 'Odisha Member'),
-        primaryRole: isAdmin ? 'admin' : 'fan',
-        roles: [isAdmin ? 'admin' : 'fan'],
-        districtId: 'khordha',
-        districtName: districtObj?.name || 'Khordha',
-        town: 'Bhubaneswar',
-        photoURL: user.photoURL || undefined,
-        onboardingCompleted: isAdmin,
-        isVerified: isAdmin,
-        accountStatus: 'active',
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-      };
-      try {
-        await setDoc(doc(db, 'users', user.uid), profile);
-      } catch (e) {
-        console.warn('Could not set user doc in firestore:', e);
-      }
-      setUserProfile(profile);
-      localStorage.setItem('coatc_user_profile', JSON.stringify(profile));
-    } catch (err: any) {
-      console.warn('Google sign-in popup:', err?.message || err);
-      if (!userProfile) {
-        await loginAsDemoUser('fan');
-      }
-    } finally {
-      setLoading(false);
-    }
-  };
+  }, [loadOrCreateUserProfile, checkServerAdminGrant]);
 
   const signUpWithEmail = async (
     email: string,
@@ -248,137 +295,387 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     districtId: string,
     town: string
   ) => {
-    setLoading(true);
-    const dObj = getDistrictById(districtId);
-    const districtName = dObj ? dObj.name : districtId;
-    const finalTown = town || getTownsForDistrict(districtId)[0] || 'Main Town';
-    const isAdmin = email.toLowerCase() === ADMIN_EMAIL.toLowerCase();
+    const trimmedEmail = email.trim();
+    const trimmedName = name.trim();
+    const trimmedTown = town.trim();
 
-    // Prevent selecting admin in signup
-    const safeRole: UserRole = isAdmin ? 'admin' : primaryRole === 'admin' ? 'fan' : primaryRole;
+    if (!trimmedName) {
+      throw new Error('Please enter your full name or display title.');
+    }
+    if (!trimmedEmail) {
+      throw new Error('Please enter your email address.');
+    }
+    if (pass.length < 6) {
+      throw new Error('Password must be at least 6 characters long.');
+    }
+    if (!isPublicSignupRole(primaryRole)) {
+      throw new Error('Invalid account role selected. Admin accounts cannot be created via public signup.');
+    }
+    const districtObj = getDistrictById(districtId);
+    if (!districtObj) {
+      throw new Error('Please select a valid district in Odisha.');
+    }
+    const finalTown = trimmedTown || getTownsForDistrict(districtObj.id)[0] || '';
+    if (!finalTown) {
+      throw new Error('Please select or enter your town.');
+    }
+
+    setLoading(true);
+    setAuthError(null);
+    signupInProgressRef.current = true;
 
     try {
-      const res = await createUserWithEmailAndPassword(auth, email, pass);
-      const profile: UserProfile = {
-        id: res.user.uid,
-        email: res.user.email || email,
-        displayName: name,
-        primaryRole: safeRole,
-        roles: [safeRole],
-        districtId,
-        districtName,
-        town: finalTown,
-        onboardingCompleted: true,
-        isVerified: isAdmin,
-        accountStatus: 'active',
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-        role: safeRole,
-        location: `${finalTown}, ${districtName}`,
-      };
+      const cred = await createUserWithEmailAndPassword(auth, trimmedEmail, pass);
+      const user = cred.user;
+
+      // Update Firebase Auth displayName (best-effort)
       try {
-        await setDoc(doc(db, 'users', res.user.uid), profile);
-      } catch (err) {
-        console.warn('Saved user locally due to network fallback:', err);
+        await updateProfile(user, { displayName: trimmedName.slice(0, 120) });
+      } catch (profileErr) {
+        console.warn('Could not update Auth displayName:', profileErr);
       }
-      setUserProfile(profile);
-      localStorage.setItem('coatc_user_profile', JSON.stringify(profile));
-    } catch (err) {
-      // Local fallback for offline/demo operation
-      const mockProfile: UserProfile = {
-        id: `usr-${Date.now().toString().slice(-6)}`,
-        email,
-        displayName: name,
-        primaryRole: safeRole,
-        roles: [safeRole],
-        districtId,
-        districtName,
-        town: finalTown,
+
+      const newUserPayload = {
+        id: user.uid,
+        email: user.email || trimmedEmail,
+        displayName: trimmedName.slice(0, 120),
+        primaryRole,
+        roles: [primaryRole],
+        role: primaryRole,
+        districtId: districtObj.id,
+        districtName: districtObj.name,
+        town: finalTown.slice(0, 100),
+        location: `${finalTown}, ${districtObj.name}`.slice(0, 200),
         onboardingCompleted: true,
-        isVerified: isAdmin,
-        accountStatus: 'active',
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-        role: safeRole,
-        location: `${finalTown}, ${districtName}`,
+        isVerified: false,
+        accountStatus: 'active' as const,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
       };
-      setUserProfile(mockProfile);
-      localStorage.setItem('coatc_user_profile', JSON.stringify(mockProfile));
+
+      try {
+        await setDoc(doc(db, 'users', user.uid), newUserPayload);
+      } catch (err) {
+        const msg = getFriendlyAuthError(err);
+        setAuthError(msg);
+        handleFirestoreError(err, OperationType.CREATE, `users/${user.uid}`);
+      }
+
+      const profile = normalizeUserDoc(
+        user.uid,
+        {
+          ...newUserPayload,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        },
+        user.email
+      );
+
+      setCurrentUser(user);
+      setUserProfile(profile);
+      setIsAdmin(false);
+
+      // Send email verification link (non-blocking best-effort)
+      try {
+        await sendEmailVerification(user);
+      } catch (verifyErr) {
+        console.warn('Verification email could not be sent:', verifyErr);
+      }
+    } catch (err) {
+      const friendly = getFriendlyAuthError(err);
+      setAuthError(friendly);
+      throw new Error(friendly);
     } finally {
+      signupInProgressRef.current = false;
+      setAuthReady(true);
       setLoading(false);
     }
   };
 
   const signInWithEmail = async (email: string, pass: string) => {
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail || !pass) {
+      throw new Error('Please enter both your email address and password.');
+    }
+
     setLoading(true);
+    setAuthError(null);
     try {
-      await signInWithEmailAndPassword(auth, email, pass);
+      const cred = await signInWithEmailAndPassword(auth, trimmedEmail, pass);
+      const [profile, adminStatus] = await Promise.all([
+        loadOrCreateUserProfile(cred.user),
+        checkServerAdminGrant(cred.user.uid),
+      ]);
+      setCurrentUser(cred.user);
+      setUserProfile(profile);
+      setIsAdmin(adminStatus);
     } catch (err) {
-      const isAdmin = email.toLowerCase() === ADMIN_EMAIL.toLowerCase();
-      const mockProfile: UserProfile = {
-        id: `usr-${Date.now().toString().slice(-6)}`,
-        email,
-        displayName: email.split('@')[0],
-        primaryRole: isAdmin ? 'admin' : 'fan',
-        roles: [isAdmin ? 'admin' : 'fan'],
-        districtId: 'khordha',
-        districtName: 'Khordha',
-        town: 'Bhubaneswar',
+      const friendly = getFriendlyAuthError(err);
+      setAuthError(friendly);
+      throw new Error(friendly);
+    } finally {
+      setAuthReady(true);
+      setLoading(false);
+    }
+  };
+
+  const signInWithGoogle = async (): Promise<UserProfile> => {
+    setLoading(true);
+    setAuthError(null);
+    try {
+      const res = await signInWithPopup(auth, googleProvider);
+      const [profile, adminStatus] = await Promise.all([
+        loadOrCreateUserProfile(res.user),
+        checkServerAdminGrant(res.user.uid),
+      ]);
+      setCurrentUser(res.user);
+      setUserProfile(profile);
+      setIsAdmin(adminStatus);
+      return profile;
+    } catch (err) {
+      const friendly = getFriendlyAuthError(err);
+      setAuthError(friendly);
+      throw new Error(friendly);
+    } finally {
+      setAuthReady(true);
+      setLoading(false);
+    }
+  };
+
+  const completeOnboarding = async (
+    primaryRole: UserRole,
+    districtId: string,
+    town: string,
+    displayName?: string
+  ) => {
+    if (!currentUser || !userProfile) {
+      throw new Error('You must be signed in to complete your profile.');
+    }
+    if (userProfile.onboardingCompleted) {
+      throw new Error('Onboarding has already been completed for this account.');
+    }
+    if (!isPublicSignupRole(primaryRole)) {
+      throw new Error('Invalid role selected. Admin privileges cannot be self-assigned.');
+    }
+    const districtObj = getDistrictById(districtId);
+    if (!districtObj) {
+      throw new Error('Please select a valid district in Odisha.');
+    }
+    const finalTown = (town || getTownsForDistrict(districtObj.id)[0] || '').trim();
+    if (!finalTown) {
+      throw new Error('Please select or enter your town.');
+    }
+    const finalName = (displayName ?? userProfile.displayName).trim().slice(0, 120);
+    if (!finalName) {
+      throw new Error('Please enter your display name.');
+    }
+
+    setLoading(true);
+    setAuthError(null);
+    try {
+      const updates = {
+        displayName: finalName,
+        primaryRole,
+        roles: [primaryRole],
+        role: primaryRole,
+        districtId: districtObj.id,
+        districtName: districtObj.name,
+        town: finalTown.slice(0, 100),
+        location: `${finalTown}, ${districtObj.name}`.slice(0, 200),
         onboardingCompleted: true,
-        isVerified: isAdmin,
-        accountStatus: 'active',
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-        role: isAdmin ? 'admin' : 'fan',
-        location: 'Bhubaneswar, Khordha',
+        updatedAt: serverTimestamp(),
       };
-      setUserProfile(mockProfile);
-      localStorage.setItem('coatc_user_profile', JSON.stringify(mockProfile));
+      try {
+        await updateDoc(doc(db, 'users', currentUser.uid), updates);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `users/${currentUser.uid}`);
+      }
+
+      setUserProfile({
+        ...userProfile,
+        displayName: finalName,
+        primaryRole,
+        roles: [primaryRole],
+        role: primaryRole,
+        districtId: districtObj.id,
+        districtName: districtObj.name,
+        town: finalTown,
+        location: `${finalTown}, ${districtObj.name}`,
+        onboardingCompleted: true,
+        updatedAt: new Date().toISOString(),
+      });
+    } catch (err) {
+      const friendly = getFriendlyAuthError(err);
+      setAuthError(friendly);
+      throw new Error(friendly);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const updateProfileDetails = async (data: ProfileUpdateInput) => {
+    if (!currentUser || !userProfile) {
+      throw new Error('You must be signed in to update your profile.');
+    }
+    const trimmedName = data.displayName.trim().slice(0, 120);
+    if (!trimmedName) {
+      throw new Error('Display name cannot be empty.');
+    }
+    const districtObj = getDistrictById(data.districtId);
+    if (!districtObj) {
+      throw new Error('Please select a valid district in Odisha.');
+    }
+    const finalTown = (data.town || getTownsForDistrict(districtObj.id)[0] || '').trim().slice(0, 100);
+    if (!finalTown) {
+      throw new Error('Please enter your town.');
+    }
+
+    const updates: Record<string, unknown> = {
+      displayName: trimmedName,
+      districtId: districtObj.id,
+      districtName: districtObj.name,
+      town: finalTown,
+      location: `${finalTown}, ${districtObj.name}`.slice(0, 200),
+      updatedAt: serverTimestamp(),
+    };
+
+    const nextPhotoURL =
+      data.photoURL !== undefined
+        ? validateSafeHttpsUrl(data.photoURL, 'Profile photo URL', 2000)
+        : undefined;
+    const nextYoutubeUrl =
+      data.youtubeUrl !== undefined
+        ? validateSafeHttpsUrl(data.youtubeUrl, 'YouTube / Channel URL', 300)
+        : undefined;
+
+    if (nextPhotoURL !== undefined) {
+      updates.photoURL = nextPhotoURL;
+    }
+    if (data.phoneNumber !== undefined) {
+      updates.phoneNumber = data.phoneNumber.trim().slice(0, 30);
+    }
+    if (data.bio !== undefined) {
+      updates.bio = data.bio.trim().slice(0, 500);
+    }
+    if (data.organizerName !== undefined) {
+      updates.organizerName = data.organizerName.trim().slice(0, 120);
+    }
+    if (data.groupName !== undefined) {
+      updates.groupName = data.groupName.trim().slice(0, 120);
+    }
+    if (data.specialization !== undefined) {
+      updates.specialization = data.specialization.trim().slice(0, 120);
+    }
+    if (data.experience !== undefined) {
+      updates.experience = data.experience.trim().slice(0, 80);
+    }
+    if (nextYoutubeUrl !== undefined) {
+      updates.youtubeUrl = nextYoutubeUrl;
+    }
+
+    try {
+      await updateDoc(doc(db, 'users', currentUser.uid), updates);
+    } catch (err) {
+      const friendly = getFriendlyAuthError(err);
+      setAuthError(friendly);
+      try {
+        handleFirestoreError(err, OperationType.UPDATE, `users/${currentUser.uid}`);
+      } catch {
+        throw new Error(friendly);
+      }
+    }
+
+    // Keep Firebase Auth displayName / photoURL synced (best-effort)
+    try {
+      const authProfilePatch: { displayName: string; photoURL?: string } = {
+        displayName: trimmedName,
+      };
+      if (nextPhotoURL !== undefined) {
+        authProfilePatch.photoURL = nextPhotoURL;
+      }
+      await updateProfile(currentUser, authProfilePatch);
+    } catch (profileErr) {
+      console.warn('Could not sync Auth profile:', profileErr);
+    }
+
+    setUserProfile({
+      ...userProfile,
+      displayName: trimmedName,
+      districtId: districtObj.id,
+      districtName: districtObj.name,
+      town: finalTown,
+      location: `${finalTown}, ${districtObj.name}`,
+      photoURL: nextPhotoURL !== undefined ? nextPhotoURL || undefined : userProfile.photoURL,
+      phoneNumber: data.phoneNumber !== undefined ? data.phoneNumber.trim().slice(0, 30) : userProfile.phoneNumber,
+      bio: data.bio !== undefined ? data.bio.trim().slice(0, 500) : userProfile.bio,
+      organizerName:
+        data.organizerName !== undefined
+          ? data.organizerName.trim().slice(0, 120)
+          : userProfile.organizerName,
+      groupName:
+        data.groupName !== undefined ? data.groupName.trim().slice(0, 120) : userProfile.groupName,
+      specialization:
+        data.specialization !== undefined
+          ? data.specialization.trim().slice(0, 120)
+          : userProfile.specialization,
+      experience:
+        data.experience !== undefined
+          ? data.experience.trim().slice(0, 80)
+          : userProfile.experience,
+      youtubeUrl:
+        nextYoutubeUrl !== undefined ? nextYoutubeUrl || undefined : userProfile.youtubeUrl,
+      updatedAt: new Date().toISOString(),
+    });
+  };
+
+  const sendVerificationEmail = async () => {
+    if (!currentUser) {
+      throw new Error('You must be signed in to send a verification email.');
+    }
+    try {
+      await sendEmailVerification(currentUser);
+    } catch (err) {
+      throw new Error(getFriendlyAuthError(err));
+    }
+  };
+
+  const refreshAuthUser = async () => {
+    if (!auth.currentUser) return;
+    await auth.currentUser.reload();
+    setCurrentUser(auth.currentUser);
+    const adminStatus = await checkServerAdminGrant(auth.currentUser.uid);
+    setIsAdmin(adminStatus);
+  };
+
+  const sendPasswordReset = async (email: string) => {
+    const trimmed = email.trim();
+    if (!trimmed) {
+      throw new Error('Please enter your email address first.');
+    }
+    try {
+      await sendPasswordResetEmail(auth, trimmed);
+    } catch (err) {
+      throw new Error(getFriendlyAuthError(err));
     }
   };
 
   const logout = async () => {
     try {
       await signOut(auth);
-    } catch (e) {
-      // ignore
+    } catch (err) {
+      const friendly = getFriendlyAuthError(err);
+      setAuthError(friendly);
+      throw new Error(friendly);
     }
     setUserProfile(null);
     setCurrentUser(null);
-    localStorage.removeItem('coatc_user_profile');
-  };
-
-  const updateRoleAndLocation = async (
-    primaryRole: UserRole,
-    districtId: string,
-    town: string,
-    additional?: Partial<UserProfile>
-  ) => {
-    if (!userProfile) return;
-    const dObj = getDistrictById(districtId);
-    const districtName = dObj ? dObj.name : districtId;
-    const updated: UserProfile = {
-      ...userProfile,
-      primaryRole,
-      roles: Array.from(new Set([...userProfile.roles, primaryRole])),
-      districtId,
-      districtName,
-      town,
-      onboardingCompleted: true,
-      updatedAt: new Date().toISOString(),
-      role: primaryRole,
-      location: `${town}, ${districtName}`,
-      ...additional,
-    };
+    setIsAdmin(false);
+    setAuthError(null);
     try {
-      await setDoc(doc(db, 'users', userProfile.id), updated, { merge: true });
-    } catch (err) {
-      console.warn('Firestore user update fallback:', err);
+      localStorage.removeItem('coatc_user_profile');
+    } catch {
+      // ignore storage errors
     }
-    setUserProfile(updated);
-    localStorage.setItem('coatc_user_profile', JSON.stringify(updated));
   };
 
   return (
@@ -386,13 +683,20 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       value={{
         currentUser,
         userProfile,
+        isAdmin,
+        authReady,
         loading,
-        loginAsDemoUser,
+        authError,
+        clearAuthError,
         signUpWithEmail,
         signInWithEmail,
         signInWithGoogle,
         logout,
-        updateRoleAndLocation,
+        completeOnboarding,
+        updateProfileDetails,
+        sendVerificationEmail,
+        refreshAuthUser,
+        sendPasswordReset,
       }}
     >
       {children}

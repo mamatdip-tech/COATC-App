@@ -1,51 +1,282 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    
-    function isAuthenticated() {
-      return request.auth != null;
-    }
-    
-    function isOwner(userId) {
-      return isAuthenticated() && request.auth.uid == userId;
-    }
 
-    function isAdmin() {
-      return isAuthenticated() && (
-        request.auth.token.email == 'mamatdip@gmail.com' ||
-        (request.auth.token.email_verified == true && request.auth.token.email == 'mamatdip@gmail.com') ||
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
-      );
-    }
-
-    // Default deny
+    // Global default deny safety net
     match /{document=**} {
       allow read, write: if false;
     }
 
-    // Admins registry
-    match /admins/{adminId} {
-      allow read: if isAuthenticated();
-      allow write: if isAdmin();
+    // Core primitives
+    function incoming() {
+      return request.resource.data;
     }
 
-    // Users collection - Zero trust client privilege enforcement
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAuthenticated() {
+      return isSignedIn();
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    // Trusted server-side admin registry ONLY (no hardcoded emails or client-assignable roles)
+    function isAdmin() {
+      return isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    function isPublicRole(role) {
+      return role in [
+        'fan',
+        'artist',
+        'kirtan_team',
+        'danda',
+        'krushnaguru',
+        'creator',
+        'organizer'
+      ];
+    }
+
+    function isValidPublicRolesList(roles) {
+      return roles is list
+        && roles.size() >= 1
+        && roles.size() <= 3
+        && roles.hasOnly([
+          'fan',
+          'artist',
+          'kirtan_team',
+          'danda',
+          'krushnaguru',
+          'creator',
+          'organizer'
+        ]);
+    }
+
+    function isValidUserOptionalFields(data) {
+      return (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 2000 && (data.photoURL == '' || data.photoURL.matches('^https://.*'))))
+        && (!('phoneNumber' in data) || (data.phoneNumber is string && data.phoneNumber.size() <= 30))
+        && (!('bio' in data) || (data.bio is string && data.bio.size() <= 500))
+        && (!('artistId' in data) || (data.artistId is string && data.artistId.size() <= 128))
+        && (!('teamId' in data) || (data.teamId is string && data.teamId.size() <= 128))
+        && (!('creatorId' in data) || (data.creatorId is string && data.creatorId.size() <= 128))
+        && (!('organizerName' in data) || (data.organizerName is string && data.organizerName.size() <= 120))
+        && (!('groupName' in data) || (data.groupName is string && data.groupName.size() <= 120))
+        && (!('specialization' in data) || (data.specialization is string && data.specialization.size() <= 120))
+        && (!('experience' in data) || (data.experience is string && data.experience.size() <= 80))
+        && (!('youtubeUrl' in data) || (data.youtubeUrl is string && data.youtubeUrl.size() <= 300 && (data.youtubeUrl == '' || data.youtubeUrl.matches('^https://.*'))))
+        && (!('location' in data) || (data.location is string && data.location.size() <= 200))
+        && (!('isDemo' in data) || data.isDemo == false)
+        && (!('role' in data) || (data.role is string && data.role == data.primaryRole));
+    }
+
+    function isValidUserCreate(data, userId) {
+      return data.keys().hasAll([
+          'id',
+          'email',
+          'displayName',
+          'primaryRole',
+          'roles',
+          'districtId',
+          'districtName',
+          'town',
+          'onboardingCompleted',
+          'isVerified',
+          'accountStatus',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'email',
+          'displayName',
+          'primaryRole',
+          'roles',
+          'districtId',
+          'districtName',
+          'town',
+          'onboardingCompleted',
+          'isVerified',
+          'accountStatus',
+          'createdAt',
+          'updatedAt',
+          'photoURL',
+          'phoneNumber',
+          'bio',
+          'artistId',
+          'teamId',
+          'creatorId',
+          'organizerName',
+          'groupName',
+          'specialization',
+          'experience',
+          'youtubeUrl',
+          'isDemo',
+          'role',
+          'location'
+        ])
+        && data.id is string
+        && data.id == userId
+        && data.email is string
+        && data.email.size() > 0
+        && data.email.size() <= 200
+        && (!('email' in request.auth.token) || data.email == request.auth.token.email)
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 120
+        && isPublicRole(data.primaryRole)
+        && isValidPublicRolesList(data.roles)
+        && data.districtId is string
+        && data.districtId.size() <= 64
+        && (data.districtId == '' || data.districtId.matches('^[a-zA-Z0-9_\\-]+$'))
+        && data.districtName is string
+        && data.districtName.size() <= 80
+        && data.town is string
+        && data.town.size() <= 100
+        && data.onboardingCompleted is bool
+        && data.isVerified == false
+        && data.accountStatus == 'active'
+        && data.createdAt == request.time
+        && data.updatedAt == request.time
+        && isValidUserOptionalFields(data);
+    }
+
+    function isValidUserUpdateFields(data) {
+      return data.id is string
+        && data.id.size() > 0
+        && data.id.size() <= 128
+        && data.email is string
+        && data.email.size() > 0
+        && data.email.size() <= 200
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 120
+        && data.primaryRole is string
+        && data.primaryRole in [
+          'fan',
+          'artist',
+          'kirtan_team',
+          'danda',
+          'krushnaguru',
+          'creator',
+          'organizer',
+          'admin'
+        ]
+        && data.roles is list
+        && data.roles.size() >= 1
+        && data.roles.size() <= 8
+        && data.districtId is string
+        && data.districtId.size() <= 64
+        && (data.districtId == '' || data.districtId.matches('^[a-zA-Z0-9_\\-]+$'))
+        && data.districtName is string
+        && data.districtName.size() <= 80
+        && data.town is string
+        && data.town.size() <= 100
+        && data.onboardingCompleted is bool
+        && data.isVerified is bool
+        && data.accountStatus in ['active', 'suspended']
+        && data.updatedAt == request.time
+        && isValidUserOptionalFields(data);
+    }
+
+    // Trusted Admin Registry — ZERO client writes (must be created via Firebase Console or Admin SDK)
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && (isOwner(adminId) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    // Users collection — PII isolated to owner or trusted admin, strict zero-trust privilege enforcement
     match /users/{userId} {
-      allow read: if true;
-      allow create: if isAuthenticated() && request.auth.uid == userId &&
-        (!('primaryRole' in request.resource.data) || request.resource.data.primaryRole != 'admin') &&
-        (!('isVerified' in request.resource.data) || request.resource.data.isVerified == false) &&
-        (!('accountStatus' in request.resource.data) || request.resource.data.accountStatus == 'active');
-      
-      allow update: if isAuthenticated() && (
-        isAdmin() ||
-        (isOwner(userId) &&
-          (!('isVerified' in request.resource.data) || request.resource.data.isVerified == resource.data.isVerified) &&
-          (!('accountStatus' in request.resource.data) || request.resource.data.accountStatus == resource.data.accountStatus) &&
-          (!('primaryRole' in request.resource.data) || request.resource.data.primaryRole == resource.data.primaryRole))
-      );
-      
-      allow delete: if isAdmin();
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isSignedIn()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserCreate(incoming(), userId);
+
+      allow update: if isSignedIn()
+        && isValidId(userId)
+        && isValidUserUpdateFields(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && (
+          // Tier 1: Trusted Admin override
+          isAdmin()
+          // Tier 2A: Owner completing initial onboarding (strictly once, non-admin roles only)
+          || (
+            isOwner(userId)
+            && existing().get('accountStatus', 'active') == 'active'
+            && existing().get('onboardingCompleted', false) == false
+            && incoming().onboardingCompleted == true
+            && incoming().email == existing().email
+            && incoming().isVerified == existing().isVerified
+            && incoming().accountStatus == existing().accountStatus
+            && isPublicRole(incoming().primaryRole)
+            && isValidPublicRolesList(incoming().roles)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName',
+              'primaryRole',
+              'roles',
+              'role',
+              'districtId',
+              'districtName',
+              'town',
+              'location',
+              'onboardingCompleted',
+              'updatedAt'
+            ])
+          )
+          // Tier 2B: Owner editing safe profile fields (cannot escalate roles, verification, or status)
+          || (
+            isOwner(userId)
+            && existing().get('accountStatus', 'active') == 'active'
+            && incoming().email == existing().email
+            && incoming().primaryRole == existing().primaryRole
+            && incoming().isVerified == existing().isVerified
+            && incoming().accountStatus == existing().accountStatus
+            && incoming().onboardingCompleted == existing().onboardingCompleted
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName',
+              'photoURL',
+              'phoneNumber',
+              'bio',
+              'districtId',
+              'districtName',
+              'town',
+              'location',
+              'organizerName',
+              'groupName',
+              'specialization',
+              'experience',
+              'youtubeUrl',
+              'updatedAt'
+            ])
+          )
+          // Tier 4: Authenticated user recording one unique genuine view (+1 paired with /interactions/{videoId}_view_{uid})
+          || (
+            isReadableVideo(existing())
+            && incoming().diff(existing()).affectedKeys().hasOnly(['viewsCount', 'updatedAt'])
+            && incoming().viewsCount == existing().viewsCount + 1
+            && !exists(/databases/$(database)/documents/interactions/$(videoId + '_view_' + request.auth.uid))
+            && existsAfter(/databases/$(database)/documents/interactions/$(videoId + '_view_' + request.auth.uid))
+            && getAfter(/databases/$(database)/documents/interactions/$(videoId + '_view_' + request.auth.uid)).data.type == 'view'
+          )
+        );
+
+      allow delete: if isValidId(userId) && isAdmin();
     }
 
     // Immutable Audit Logs
@@ -79,12 +310,214 @@ service cloud.firestore {
       allow delete: if isAuthenticated() && (resource.data.userId == request.auth.uid || isAdmin());
     }
 
-    // Videos collection
+    // Video helpers (strict Spark free-plan bounds & zero fake views/likes)
+    function isValidHttpsUrl(url, maxLen) {
+      return url is string && url.size() > 8 && url.size() <= maxLen && url.matches('^https://.*');
+    }
+
+    function isValidVideoBase(data) {
+      return data.id is string
+        && data.id.size() > 0
+        && data.id.size() <= 128
+        && data.ownerId is string
+        && data.ownerId.size() > 0
+        && data.ownerId.size() <= 128
+        && data.ownerName is string
+        && data.ownerName.size() >= 1
+        && data.ownerName.size() <= 120
+        && data.creatorId is string
+        && data.creatorId == data.ownerId
+        && data.creatorName is string
+        && data.creatorName.size() >= 1
+        && data.creatorName.size() <= 120
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 120
+        && data.description is string
+        && data.description.size() <= 1000
+        && data.category is string
+        && data.category.size() >= 1
+        && data.category.size() <= 80
+        && data.districtId is string
+        && data.districtId.size() >= 1
+        && data.districtId.size() <= 64
+        && data.districtId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.district is string
+        && data.district.size() >= 1
+        && data.district.size() <= 80
+        && data.town is string
+        && data.town.size() >= 1
+        && data.town.size() <= 100
+        && data.sourceType in ['youtube', 'original']
+        && isValidHttpsUrl(data.videoUrl, 2000)
+        && isValidHttpsUrl(data.thumbnailUrl, 2000)
+        && data.fileSize is number
+        && data.fileSize >= 0
+        && data.fileSize <= 20971520
+        && data.durationSeconds is number
+        && data.durationSeconds >= 0
+        && data.durationSeconds <= 86400
+        && data.visibility in ['public', 'private']
+        && data.status in ['pending', 'approved', 'rejected', 'removed']
+        && data.viewsCount is number
+        && data.viewsCount >= 0
+        && data.likesCount is number
+        && data.likesCount >= 0
+        && data.sharesCount is number
+        && data.sharesCount >= 0
+        && data.isMonetizable is bool
+        && (!('ownerPhotoURL' in data) || isValidHttpsUrl(data.ownerPhotoURL, 2000))
+        && (!('creatorPhotoURL' in data) || isValidHttpsUrl(data.creatorPhotoURL, 2000))
+        && (!('youtubeVideoId' in data) || (data.youtubeVideoId is string && data.youtubeVideoId.size() <= 32))
+        && (!('storagePath' in data) || (data.storagePath is string && data.storagePath.size() <= 300))
+        && (!('thumbnailStoragePath' in data) || (data.thumbnailStoragePath is string && data.thumbnailStoragePath.size() <= 300));
+    }
+
+    function isValidVideoCreate(data, videoId) {
+      return isValidVideoBase(data)
+        && data.id == videoId
+        && data.keys().hasAll([
+          'id',
+          'ownerId',
+          'ownerName',
+          'creatorId',
+          'creatorName',
+          'title',
+          'description',
+          'category',
+          'districtId',
+          'district',
+          'town',
+          'sourceType',
+          'videoUrl',
+          'thumbnailUrl',
+          'fileSize',
+          'durationSeconds',
+          'visibility',
+          'status',
+          'viewsCount',
+          'likesCount',
+          'sharesCount',
+          'isMonetizable',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'ownerId',
+          'ownerName',
+          'creatorId',
+          'creatorName',
+          'ownerPhotoURL',
+          'creatorPhotoURL',
+          'title',
+          'description',
+          'category',
+          'districtId',
+          'district',
+          'town',
+          'sourceType',
+          'videoUrl',
+          'youtubeVideoId',
+          'thumbnailUrl',
+          'storagePath',
+          'thumbnailStoragePath',
+          'fileSize',
+          'durationSeconds',
+          'visibility',
+          'status',
+          'viewsCount',
+          'likesCount',
+          'sharesCount',
+          'isMonetizable',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.ownerId == request.auth.uid
+        && data.viewsCount == 0
+        && data.likesCount == 0
+        && data.sharesCount == 0
+        && data.isMonetizable == false
+        && (data.status == 'pending' || (data.status == 'approved' && isAdmin()))
+        && data.createdAt == request.time
+        && data.updatedAt == request.time;
+    }
+
+    function isReadableVideo(data) {
+      return (data.visibility == 'public' && data.status == 'approved')
+        || (isSignedIn() && data.ownerId == request.auth.uid)
+        || isAdmin();
+    }
+
+    // Videos collection — Public sees ONLY public + approved videos; owners see their own; admins moderate all.
     match /videos/{videoId} {
-      allow read: if true;
-      allow create: if isAuthenticated();
-      allow update: if isAuthenticated(); // for views, likes counter
-      allow delete: if isAuthenticated() && (resource.data.creatorId == request.auth.uid || isAdmin());
+      allow get: if isValidId(videoId) && isReadableVideo(existing());
+      allow list: if isReadableVideo(resource.data);
+
+      allow create: if isSignedIn()
+        && isValidId(videoId)
+        && isValidVideoCreate(incoming(), videoId);
+
+      allow update: if isSignedIn()
+        && isValidId(videoId)
+        && isValidVideoBase(incoming())
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Tier 1: Trusted Admin moderation (approve, reject, remove, visibility)
+          isAdmin()
+          // Tier 2: Owner editing safe metadata ONLY (cannot touch status, views, likes, shares, videoUrl, fileSize)
+          || (
+            existing().ownerId == request.auth.uid
+            && incoming().status == existing().status
+            && incoming().viewsCount == existing().viewsCount
+            && incoming().likesCount == existing().likesCount
+            && incoming().sharesCount == existing().sharesCount
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'title',
+              'description',
+              'category',
+              'districtId',
+              'district',
+              'town',
+              'thumbnailUrl',
+              'visibility',
+              'updatedAt'
+            ])
+          )
+          // Tier 3: Authenticated user toggling their own atomic Like (+/- 1 paired with /interactions/{videoId}_{uid})
+          || (
+            isReadableVideo(existing())
+            && incoming().diff(existing()).affectedKeys().hasOnly(['likesCount', 'updatedAt'])
+            && (
+              (
+                incoming().likesCount == existing().likesCount + 1
+                && !exists(/databases/$(database)/documents/interactions/$(videoId + '_' + request.auth.uid))
+                && existsAfter(/databases/$(database)/documents/interactions/$(videoId + '_' + request.auth.uid))
+              )
+              || (
+                incoming().likesCount == existing().likesCount - 1
+                && exists(/databases/$(database)/documents/interactions/$(videoId + '_' + request.auth.uid))
+                && !existsAfter(/databases/$(database)/documents/interactions/$(videoId + '_' + request.auth.uid))
+              )
+            )
+          )
+          // Tier 4: Authenticated user recording one unique genuine view (+1 paired with /interactions/{videoId}_view_{uid})
+          || (
+            isReadableVideo(existing())
+            && incoming().diff(existing()).affectedKeys().hasOnly(['viewsCount', 'updatedAt'])
+            && incoming().viewsCount == existing().viewsCount + 1
+            && !exists(/databases/$(database)/documents/interactions/$(videoId + '_view_' + request.auth.uid))
+            && existsAfter(/databases/$(database)/documents/interactions/$(videoId + '_view_' + request.auth.uid))
+            && getAfter(/databases/$(database)/documents/interactions/$(videoId + '_view_' + request.auth.uid)).data.type == 'view'
+          )
+        );
+
+      allow delete: if isSignedIn()
+        && isValidId(videoId)
+        && (existing().ownerId == request.auth.uid || isAdmin());
     }
 
     // Events collection
@@ -126,11 +559,27 @@ service cloud.firestore {
       allow delete: if isAuthenticated() && (resource.data.followerId == request.auth.uid || resource.data.userId == request.auth.uid);
     }
 
-    // Interactions (Likes, Saves, Shares)
+    // Interactions (Likes, Saves) — scoped per user to prevent fake likes/scraping
     match /interactions/{intId} {
-      allow read: if true;
-      allow create: if isAuthenticated() && request.resource.data.userId == request.auth.uid;
-      allow delete: if isAuthenticated() && resource.data.userId == request.auth.uid;
+      allow get: if isSignedIn() && isValidId(intId) && (
+        (resource == null && intId.size() > request.auth.uid.size() + 6 && intId[intId.size() - request.auth.uid.size() - 6 : intId.size()] == '_view_' + request.auth.uid)
+        || (resource != null && (existing().userId == request.auth.uid || isAdmin()))
+      );
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if isSignedIn()
+        && isValidId(intId)
+        && incoming().keys().hasAll(['id', 'userId', 'videoId', 'type', 'createdAt'])
+        && incoming().keys().hasOnly(['id', 'userId', 'videoId', 'type', 'createdAt'])
+        && incoming().id == intId
+        && incoming().userId == request.auth.uid
+        && incoming().videoId is string
+        && isValidId(incoming().videoId)
+        && incoming().type in ['like', 'save', 'view']
+        && incoming().createdAt == request.time
+        && (incoming().type != 'like' || intId == incoming().videoId + '_' + request.auth.uid)
+        && (incoming().type != 'view' || intId == incoming().videoId + '_view_' + request.auth.uid);
+      allow update: if false;
+      allow delete: if isSignedIn() && isValidId(intId) && (isAdmin() || (existing().userId == request.auth.uid && existing().type in ['like', 'save']));
     }
 
     // Notifications
@@ -141,11 +590,31 @@ service cloud.firestore {
       allow delete: if isAuthenticated() && (resource.data.recipientId == request.auth.uid || isAdmin());
     }
 
-    // Reports collection (Moderation)
+    // Reports collection (Moderation) — users can create reports, only admins can review/update/delete
     match /reports/{reportId} {
-      allow read: if isAuthenticated();
-      allow create: if isAuthenticated();
-      allow update, delete: if isAdmin();
+      allow get, list: if isAdmin();
+      allow create: if isSignedIn()
+        && isValidId(reportId)
+        && incoming().keys().hasAll(['id', 'reporterId', 'targetId', 'targetType', 'reason', 'details', 'status', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['id', 'reporterId', 'reporterEmail', 'targetId', 'targetType', 'reason', 'details', 'status', 'createdAt', 'updatedAt'])
+        && incoming().id == reportId
+        && incoming().reporterId == request.auth.uid
+        && incoming().targetId is string
+        && incoming().targetId.size() > 0
+        && incoming().targetId.size() <= 128
+        && incoming().targetType in ['video', 'team', 'artist', 'creator', 'user']
+        && incoming().reason in ['copyright', 'inappropriate', 'fraud', 'spam', 'other']
+        && incoming().details is string
+        && incoming().details.size() <= 500
+        && incoming().status == 'Reported'
+        && (!('reporterEmail' in incoming()) || (incoming().reporterEmail is string && incoming().reporterEmail.size() <= 200))
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(reportId)
+        && incoming().status in ['Reported', 'Under Review', 'Approved', 'Restricted', 'Removed']
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(reportId) && isAdmin();
     }
 
     // Categories & Districts static config
@@ -185,7 +654,7 @@ service cloud.firestore {
     // Test connection
     match /test/{docId} {
       allow read: if true;
-      allow write: if isAuthenticated();
+      allow write: if false;
     }
   }
 }

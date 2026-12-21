@@ -21,9 +21,19 @@ import {
 } from 'lucide-react';
 import { Card, Badge, Button } from '../common/UIComponents';
 import { ODISHA_DISTRICTS } from '../../config/districts';
+import { ReportRecord, VideoContent, VideoModerationStatus } from '../../types';
+import {
+  deleteVideoRecord,
+  fetchAllVideosForAdmin,
+  fetchReportsForAdmin,
+  moderateVideoStatus,
+  updateReportStatus,
+} from '../../services/videoService';
+import { formatFileSize, formatUploadDate } from '../../config/media';
+import { getFriendlyFirestoreError } from '../../services/firebase';
 
 export const AdminView: React.FC = () => {
-  const { userProfile } = useAuth();
+  const { currentUser, userProfile, isAdmin, loading } = useAuth();
   const {
     monetizationConfig,
     updateMonetizationConfig,
@@ -45,7 +55,12 @@ export const AdminView: React.FC = () => {
     reports,
   } = useApp();
 
-  const [activeTab, setActiveTab] = useState<'verifications' | 'categories' | 'districts' | 'config' | 'payouts' | 'reports'>('verifications');
+  const [activeTab, setActiveTab] = useState<'videos' | 'verifications' | 'categories' | 'districts' | 'config' | 'payouts' | 'reports'>('videos');
+  const [adminVideos, setAdminVideos] = useState<VideoContent[]>([]);
+  const [adminReports, setAdminReports] = useState<ReportRecord[]>([]);
+  const [modLoading, setModLoading] = useState(false);
+  const [modError, setModError] = useState<string | null>(null);
+  const [modNotice, setModNotice] = useState<string | null>(null);
 
   // Monetization control form state
   const [platformFee, setPlatformFee] = useState(monetizationConfig.platformFeePercent);
@@ -55,6 +70,63 @@ export const AdminView: React.FC = () => {
   const [totalRev, setTotalRev] = useState(monetizationConfig.totalPlatformRevenueDemo);
 
   const [newCatInput, setNewCatInput] = useState('');
+
+  const loadModerationData = React.useCallback(async () => {
+    if (!currentUser || !isAdmin) return;
+    setModLoading(true);
+    setModError(null);
+    try {
+      const [vids, reps] = await Promise.all([
+        fetchAllVideosForAdmin(),
+        fetchReportsForAdmin(),
+      ]);
+      setAdminVideos(vids);
+      setAdminReports(reps);
+    } catch (err: unknown) {
+      setModError(getFriendlyFirestoreError(err, 'Could not load moderation data.'));
+    } finally {
+      setModLoading(false);
+    }
+  }, [currentUser, isAdmin]);
+
+  React.useEffect(() => {
+    if (isAdmin && currentUser) {
+      void loadModerationData();
+    }
+  }, [isAdmin, currentUser, loadModerationData]);
+
+  const handleModerateVideo = async (videoId: string, status: VideoModerationStatus) => {
+    setModError(null);
+    try {
+      await moderateVideoStatus(videoId, status);
+      setAdminVideos((prev) => prev.map((v) => (v.id === videoId ? { ...v, status } : v)));
+      setModNotice(`Video status updated to "${status}".`);
+    } catch (err: unknown) {
+      setModError(getFriendlyFirestoreError(err, 'Could not update video status.'));
+    }
+  };
+
+  const handleDeleteVideoAdmin = async (video: VideoContent) => {
+    setModError(null);
+    try {
+      await deleteVideoRecord(video);
+      setAdminVideos((prev) => prev.filter((v) => v.id !== video.id));
+      setModNotice(`Deleted video "${video.title}".`);
+    } catch (err: unknown) {
+      setModError(getFriendlyFirestoreError(err, 'Could not delete video.'));
+    }
+  };
+
+  const handleReportStatus = async (reportId: string, status: ReportRecord['status']) => {
+    setModError(null);
+    try {
+      await updateReportStatus(reportId, status);
+      setAdminReports((prev) => prev.map((r) => (r.id === reportId ? { ...r, status } : r)));
+      setModNotice(`Report updated to "${status}".`);
+    } catch (err: unknown) {
+      setModError(getFriendlyFirestoreError(err, 'Could not update report.'));
+    }
+  };
 
   const handleSaveConfig = (e: React.FormEvent) => {
     e.preventDefault();
@@ -77,6 +149,27 @@ export const AdminView: React.FC = () => {
     setNewCatInput('');
   };
 
+  if (loading) {
+    return (
+      <div className="text-center py-16 bg-white rounded-3xl border border-stone-200">
+        <p className="text-sm font-medium text-stone-500">Verifying administrator access...</p>
+      </div>
+    );
+  }
+
+  if (!currentUser || !isAdmin) {
+    return (
+      <div className="text-center py-16 px-6 bg-white rounded-3xl border border-stone-200 space-y-3 max-w-lg mx-auto">
+        <ShieldAlert className="w-12 h-12 text-rose-600 mx-auto" />
+        <h2 className="font-display font-bold text-xl text-stone-900">Admin Access Required</h2>
+        <p className="text-xs text-stone-500 leading-relaxed">
+          This area is protected by server-side authorization. Admin privileges are never granted
+          through public signup and require an approved entry in the trusted <code className="bg-stone-100 px-1 rounded">admins</code> registry.
+        </p>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6 pb-16">
       {/* Admin Header */}
@@ -86,7 +179,7 @@ export const AdminView: React.FC = () => {
             <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-500 text-stone-950 uppercase">
               Root Authority
             </span>
-            <span className="text-xs text-stone-400">mamatdip@gmail.com</span>
+            <span className="text-xs text-stone-400">{currentUser.email || userProfile?.email}</span>
           </div>
           <h1 className="font-display font-extrabold text-2xl mt-1 tracking-tight text-white">
             COATC Platform Administration
@@ -104,12 +197,13 @@ export const AdminView: React.FC = () => {
       {/* Tabs */}
       <div className="flex border-b border-stone-200 text-xs font-semibold overflow-x-auto pb-0.5">
         {[
+          { id: 'videos', label: `Videos (${adminVideos.length})` },
+          { id: 'reports', label: `Reports (${adminReports.length})` },
           { id: 'verifications', label: `Verifications (${teams.length + artists.length + creators.length})` },
           { id: 'categories', label: `Categories (${categories.length})` },
           { id: 'districts', label: `Districts (${ODISHA_DISTRICTS.length})` },
           { id: 'config', label: 'Pool & Economics' },
           { id: 'payouts', label: `Payout Requests (${payoutRequests.length})` },
-          { id: 'reports', label: `Reports (${reports.length})` },
         ].map((t) => (
           <button
             key={t.id}
@@ -124,6 +218,125 @@ export const AdminView: React.FC = () => {
           </button>
         ))}
       </div>
+
+      {/* Feedback banners for moderation */}
+      {modNotice && (
+        <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-2xl text-xs text-emerald-800 flex items-center justify-between gap-2">
+          <span>{modNotice}</span>
+          <button type="button" onClick={() => setModNotice(null)} className="font-bold hover:underline">
+            Dismiss
+          </button>
+        </div>
+      )}
+      {modError && (
+        <div className="p-3 bg-red-50 border border-red-200 rounded-2xl text-xs text-red-700 flex items-center justify-between gap-2">
+          <span>{modError}</span>
+          <button type="button" onClick={() => setModError(null)} className="font-bold hover:underline">
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {/* VIDEOS MODERATION TAB */}
+      {activeTab === 'videos' && (
+        <div className="bg-white p-5 rounded-3xl border border-stone-200 shadow-xs space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <h3 className="font-bold text-sm text-stone-900">Video Moderation Queue (Firestore)</h3>
+              <p className="text-xs text-stone-500">
+                Approve pending videos to make them visible in the public feed, or reject/remove policy violations.
+              </p>
+            </div>
+            <Button variant="outline" size="sm" onClick={() => void loadModerationData()} disabled={modLoading}>
+              {modLoading ? 'Refreshing...' : 'Refresh'}
+            </Button>
+          </div>
+
+          {adminVideos.length > 0 ? (
+            <div className="space-y-3">
+              {adminVideos.map((v) => (
+                <div
+                  key={v.id}
+                  className="p-3.5 bg-stone-50 rounded-2xl border border-stone-200 flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs"
+                >
+                  <div className="flex items-start gap-3 min-w-0">
+                    <img
+                      src={v.thumbnailUrl}
+                      alt={v.title}
+                      className="w-20 h-12 rounded-lg object-cover bg-stone-200 shrink-0"
+                    />
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="font-bold text-stone-900 truncate max-w-xs">{v.title}</span>
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold capitalize ${
+                            v.status === 'approved'
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : v.status === 'pending'
+                              ? 'bg-amber-100 text-amber-800'
+                              : 'bg-rose-100 text-rose-800'
+                          }`}
+                        >
+                          {v.status}
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded bg-stone-200 text-stone-700 text-[10px] font-semibold capitalize">
+                          {v.visibility}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-stone-500 mt-0.5">
+                        by {v.ownerName || v.creatorName} • {v.category} • {v.town}, {v.district} •{' '}
+                        {v.sourceType === 'youtube' ? 'YouTube' : formatFileSize(v.fileSize)} •{' '}
+                        {formatUploadDate(v.createdAt)}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+                    {v.status !== 'approved' && (
+                      <button
+                        type="button"
+                        onClick={() => void handleModerateVideo(v.id, 'approved')}
+                        className="px-2.5 py-1.5 rounded-lg bg-emerald-600 text-white font-bold hover:bg-emerald-700"
+                      >
+                        Approve
+                      </button>
+                    )}
+                    {v.status !== 'rejected' && (
+                      <button
+                        type="button"
+                        onClick={() => void handleModerateVideo(v.id, 'rejected')}
+                        className="px-2.5 py-1.5 rounded-lg bg-amber-100 text-amber-900 font-bold hover:bg-amber-200"
+                      >
+                        Reject
+                      </button>
+                    )}
+                    {v.status !== 'removed' && (
+                      <button
+                        type="button"
+                        onClick={() => void handleModerateVideo(v.id, 'removed')}
+                        className="px-2.5 py-1.5 rounded-lg bg-stone-200 text-stone-800 font-bold hover:bg-stone-300"
+                      >
+                        Remove
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void handleDeleteVideoAdmin(v)}
+                      className="px-2.5 py-1.5 rounded-lg bg-rose-50 text-rose-700 font-bold hover:bg-rose-100"
+                    >
+                      Delete
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="text-xs text-stone-500 italic py-6 text-center">
+              {modLoading ? 'Loading videos from Firestore...' : 'No videos uploaded in Firestore yet.'}
+            </p>
+          )}
+        </div>
+      )}
 
       {/* VERIFICATIONS TAB */}
       {activeTab === 'verifications' && (
@@ -539,21 +752,26 @@ export const AdminView: React.FC = () => {
       {/* REPORTS TAB */}
       {activeTab === 'reports' && (
         <div className="bg-white p-6 rounded-3xl border border-stone-200 shadow-xs space-y-4">
-          <div>
-            <h3 className="font-bold text-sm text-stone-900">Safety & Copyright Moderation Queue</h3>
-            <p className="text-xs text-stone-500">
-              Community flags, DMCA copyright notices, and content review triggers.
-            </p>
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h3 className="font-bold text-sm text-stone-900">Safety & Copyright Moderation Queue</h3>
+              <p className="text-xs text-stone-500">
+                Real Firestore community reports, copyright notices, and content review triggers.
+              </p>
+            </div>
+            <Button variant="outline" size="sm" onClick={() => void loadModerationData()} disabled={modLoading}>
+              {modLoading ? 'Refreshing...' : 'Refresh'}
+            </Button>
           </div>
 
-          {reports.length > 0 ? (
+          {adminReports.length > 0 ? (
             <div className="space-y-2.5">
-              {reports.map((rep) => (
+              {adminReports.map((rep) => (
                 <div
                   key={rep.id}
-                  className="p-3 bg-stone-50 rounded-2xl border border-stone-200 text-xs space-y-1.5"
+                  className="p-3.5 bg-stone-50 rounded-2xl border border-stone-200 text-xs space-y-2"
                 >
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
                     <span className="font-bold text-stone-900">
                       Target: {rep.targetType} #{rep.targetId}
                     </span>
@@ -561,8 +779,20 @@ export const AdminView: React.FC = () => {
                       {rep.status}
                     </span>
                   </div>
-                  <p className="text-stone-600">Reason: {rep.reason}</p>
-                  <p className="text-stone-500">{rep.details}</p>
+                  <p className="text-stone-700 font-medium capitalize">Reason: {rep.reason}</p>
+                  {rep.details && <p className="text-stone-500">{rep.details}</p>}
+                  <div className="flex items-center gap-1.5 flex-wrap pt-1">
+                    {(['Under Review', 'Approved', 'Restricted', 'Removed'] as ReportRecord['status'][]).map((st) => (
+                      <button
+                        key={st}
+                        type="button"
+                        onClick={() => void handleReportStatus(rep.id, st)}
+                        className="px-2.5 py-1 rounded-lg bg-white border border-stone-200 hover:bg-stone-100 text-[11px] font-semibold text-stone-700"
+                      >
+                        Mark {st}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               ))}
             </div>

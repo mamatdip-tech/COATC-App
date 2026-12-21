@@ -1,0 +1,57 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    // Global default deny safety net
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(ownerId) {
+      return isSignedIn() && request.auth.uid == ownerId;
+    }
+
+    function isValidMp4Upload() {
+      return request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= 20 * 1024 * 1024
+        && request.resource.contentType == 'video/mp4';
+    }
+
+    function isValidThumbnailUpload() {
+      return request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= 2 * 1024 * 1024
+        && request.resource.contentType.matches('image/(jpeg|png|webp)');
+    }
+
+    // User-uploaded MP4 videos (max 20 MB per file, Spark free-plan cost protection)
+    // Directory listing is disabled to prevent scraping/enumeration.
+    // Single-object get is allowed so HTML5 <video> players can stream public approved videos
+    // via unguessable Firebase download URLs; visibility/moderation gating is enforced in Firestore.
+    match /videos/{ownerId}/{fileName} {
+      allow get: if true;
+      allow list: if false;
+      allow create, update: if isOwner(ownerId)
+        && fileName.size() <= 140
+        && fileName.matches('^[a-zA-Z0-9._\\-]+\\.mp4$')
+        && isValidMp4Upload();
+      allow delete: if isOwner(ownerId);
+    }
+
+    // User-uploaded video thumbnails (max 2 MB, JPG/PNG/WebP only)
+    match /thumbnails/{ownerId}/{fileName} {
+      allow get: if true;
+      allow list: if false;
+      allow create, update: if isOwner(ownerId)
+        && fileName.size() <= 140
+        && fileName.matches('^[a-zA-Z0-9._\\-]+$')
+        && isValidThumbnailUpload();
+      allow delete: if isOwner(ownerId);
+    }
+  }
+}
