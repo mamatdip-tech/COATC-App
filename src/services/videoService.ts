@@ -18,14 +18,7 @@ import {
   QueryDocumentSnapshot,
   DocumentData,
 } from 'firebase/firestore';
-import {
-  ref,
-  uploadBytesResumable,
-  getDownloadURL,
-  deleteObject,
-  UploadTask,
-} from 'firebase/storage';
-import { db, storage, handleFirestoreError, getFriendlyFirestoreError, OperationType } from './firebase';
+import { db, handleFirestoreError, getFriendlyFirestoreError, OperationType } from './firebase';
 import {
   ReportRecord,
   VideoContent,
@@ -40,17 +33,8 @@ import {
   getYouTubeThumbnailUrl,
   isValidHttpsUrl,
   parseYouTubeVideoId,
-  sanitizeThumbnailStorageFileName,
-  sanitizeVideoStorageFileName,
-  validateThumbnailFile,
-  validateVideoFile,
 } from '../config/media';
 import { getDistrictById } from '../config/districts';
-
-export interface UploadHandle {
-  promise: Promise<{ downloadUrl: string; storagePath: string }>;
-  cancel: () => void;
-}
 
 export interface CreateVideoParams {
   ownerId: string;
@@ -104,6 +88,8 @@ export interface UpdateVideoMetadataParams {
   town: string;
   thumbnailUrl?: string;
   visibility: VideoVisibility;
+  /** Optional updated YouTube URL (validated strictly before saving) */
+  youtubeUrl?: string;
 }
 
 function toISOStringSafe(value: unknown): string {
@@ -139,13 +125,27 @@ function normalizeVideoDoc(id: string, raw: Record<string, unknown>): VideoConte
       : districtId
       ? getDistrictById(districtId)?.name || ''
       : '';
-  const sourceType: VideoSourceType = raw.sourceType === 'youtube' ? 'youtube' : 'original';
+  const rawVideoUrl = typeof raw.videoUrl === 'string' ? raw.videoUrl : '';
+  const storedYouTubeId =
+    typeof raw.youtubeVideoId === 'string' && raw.youtubeVideoId.trim()
+      ? raw.youtubeVideoId.trim()
+      : undefined;
+  const resolvedYouTubeId = storedYouTubeId || parseYouTubeVideoId(rawVideoUrl) || undefined;
+  const sourceType: VideoSourceType =
+    raw.sourceType === 'youtube' || resolvedYouTubeId ? 'youtube' : 'original';
   const visibility: VideoVisibility = raw.visibility === 'private' ? 'private' : 'public';
   const rawStatus = raw.status;
   const status: VideoModerationStatus =
     rawStatus === 'approved' || rawStatus === 'rejected' || rawStatus === 'removed' || rawStatus === 'pending'
       ? rawStatus
       : 'pending';
+  const rawThumbnail = typeof raw.thumbnailUrl === 'string' ? raw.thumbnailUrl.trim() : '';
+  const thumbnailUrl =
+    rawThumbnail && rawThumbnail !== DEFAULT_VIDEO_THUMBNAIL
+      ? rawThumbnail
+      : resolvedYouTubeId
+      ? getYouTubeThumbnailUrl(resolvedYouTubeId)
+      : rawThumbnail || DEFAULT_VIDEO_THUMBNAIL;
 
   return {
     id,
@@ -166,12 +166,9 @@ function normalizeVideoDoc(id: string, raw: Record<string, unknown>): VideoConte
     district: districtName,
     town: typeof raw.town === 'string' ? raw.town : '',
     sourceType,
-    videoUrl: typeof raw.videoUrl === 'string' ? raw.videoUrl : '',
-    youtubeVideoId: typeof raw.youtubeVideoId === 'string' && raw.youtubeVideoId ? raw.youtubeVideoId : undefined,
-    thumbnailUrl:
-      typeof raw.thumbnailUrl === 'string' && raw.thumbnailUrl
-        ? raw.thumbnailUrl
-        : DEFAULT_VIDEO_THUMBNAIL,
+    videoUrl: rawVideoUrl,
+    youtubeVideoId: resolvedYouTubeId,
+    thumbnailUrl,
     storagePath: typeof raw.storagePath === 'string' && raw.storagePath ? raw.storagePath : undefined,
     thumbnailStoragePath:
       typeof raw.thumbnailStoragePath === 'string' && raw.thumbnailStoragePath
@@ -198,154 +195,7 @@ function sortByNewest<T extends { createdAt: string }>(items: T[]): T[] {
   return [...items].sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
 }
 
-export function getFriendlyStorageError(error: unknown): string {
-  const code =
-    typeof error === 'object' && error !== null && 'code' in error
-      ? String((error as { code?: unknown }).code)
-      : '';
-  const message = error instanceof Error ? error.message : String(error);
 
-  switch (code) {
-    case 'storage/bucket-not-found':
-      return 'Firebase Storage bucket is not provisioned on this project. No video was uploaded. Enable free-tier Storage in Firebase Console or publish via YouTube URL instead.';
-    case 'storage/project-not-found':
-      return 'Firebase project was not found for Storage. Please verify firebase-applet-config.json.';
-    case 'storage/unauthorized':
-      return 'Upload blocked by Firebase Storage rules. Make sure you are signed in and Storage rules allow uploads under your user folder.';
-    case 'storage/canceled':
-      return 'Upload cancelled.';
-    case 'storage/quota-exceeded':
-      return 'Firebase Storage free quota has been exceeded. Upload stopped to protect costs. Try again later or use a YouTube link.';
-    case 'storage/unauthenticated':
-      return 'Please sign in before uploading a video.';
-    case 'storage/retry-limit-exceeded':
-      return 'Network timeout while uploading. Please check your mobile internet connection and try again.';
-    case 'storage/unknown':
-      if (message.includes('404') || message.includes('Not Found')) {
-        return 'Firebase Storage is not initialized on this project (404 Not Found). Please use a YouTube link or external HTTPS video URL until Storage is enabled in Firebase Console.';
-      }
-      return 'Upload failed due to a Storage service error. Please verify Firebase Storage is enabled in Firebase Console.';
-    default:
-      if (message.includes('404') || message.includes('Not Found')) {
-        return 'Firebase Storage is not available on this project yet (404 Not Found). Please use a YouTube link or external HTTPS video URL.';
-      }
-      return message || 'Video upload failed. Please try again.';
-  }
-}
-
-export function uploadVideoFileToStorage(
-  file: File,
-  ownerId: string,
-  onProgress: (percent: number) => void
-): UploadHandle {
-  const validationError = validateVideoFile(file);
-  if (validationError) {
-    return {
-      promise: Promise.reject(new Error(validationError)),
-      cancel: () => {},
-    };
-  }
-  const safeName = sanitizeVideoStorageFileName(file.name);
-  const storagePath = `videos/${ownerId}/${Date.now()}_${safeName}`;
-  const storageRef = ref(storage, storagePath);
-  const task: UploadTask = uploadBytesResumable(storageRef, file, {
-    contentType: 'video/mp4',
-    cacheControl: 'public,max-age=3600',
-  });
-
-  const promise = new Promise<{ downloadUrl: string; storagePath: string }>((resolve, reject) => {
-    task.on(
-      'state_changed',
-      (snapshot) => {
-        const pct = snapshot.totalBytes > 0
-          ? Math.round((snapshot.bytesTransferred / snapshot.totalBytes) * 100)
-          : 0;
-        onProgress(pct);
-      },
-      (err) => {
-        reject(new Error(getFriendlyStorageError(err)));
-      },
-      async () => {
-        try {
-          const downloadUrl = await getDownloadURL(task.snapshot.ref);
-          onProgress(100);
-          resolve({ downloadUrl, storagePath });
-        } catch (err) {
-          reject(new Error(getFriendlyStorageError(err)));
-        }
-      }
-    );
-  });
-
-  return {
-    promise,
-    cancel: () => {
-      try {
-        task.cancel();
-      } catch {
-        // ignore cancel errors if already finished
-      }
-    },
-  };
-}
-
-export function uploadThumbnailFileToStorage(
-  file: File,
-  ownerId: string
-): UploadHandle {
-  const validationError = validateThumbnailFile(file);
-  if (validationError) {
-    return {
-      promise: Promise.reject(new Error(validationError)),
-      cancel: () => {},
-    };
-  }
-  const safeName = sanitizeThumbnailStorageFileName(file.name, file.type);
-  const storagePath = `thumbnails/${ownerId}/${Date.now()}_${safeName}`;
-  const storageRef = ref(storage, storagePath);
-  const task: UploadTask = uploadBytesResumable(storageRef, file, {
-    contentType: file.type,
-    cacheControl: 'public,max-age=86400',
-  });
-
-  const promise = new Promise<{ downloadUrl: string; storagePath: string }>((resolve, reject) => {
-    task.on(
-      'state_changed',
-      () => {},
-      (err) => {
-        reject(new Error(getFriendlyStorageError(err)));
-      },
-      async () => {
-        try {
-          const downloadUrl = await getDownloadURL(task.snapshot.ref);
-          resolve({ downloadUrl, storagePath });
-        } catch (err) {
-          reject(new Error(getFriendlyStorageError(err)));
-        }
-      }
-    );
-  });
-
-  return {
-    promise,
-    cancel: () => {
-      try {
-        task.cancel();
-      } catch {
-        // ignore
-      }
-    },
-  };
-}
-
-export async function deleteStorageFileSafe(storagePath?: string): Promise<void> {
-  if (!storagePath) return;
-  try {
-    await deleteObject(ref(storage, storagePath));
-  } catch (err) {
-    console.warn('Could not delete Storage file:', storagePath, err);
-  }
-}
 
 export interface PublicVideosPageResult {
   videos: VideoContent[];
@@ -367,60 +217,83 @@ function isMissingIndexError(err: unknown): boolean {
   return code === 'failed-precondition' || msg.toLowerCase().includes('requires an index');
 }
 
+export type VideoSortOrder =
+  | 'latest'
+  | 'oldest'
+  | 'most_viewed'
+  | 'most_liked'
+  | 'trending'
+  | 'title_asc';
+
 export async function fetchPublicVideosPage(options?: {
   pageSize?: number;
   lastDoc?: QueryDocumentSnapshot<DocumentData> | null;
+  sortBy?: VideoSortOrder;
+  forceNoOrderIndex?: boolean;
 }): Promise<PublicVideosPageResult> {
-  const pageSize = Math.max(1, Math.min(30, options?.pageSize ?? 12));
+  const pageSize = Math.max(1, Math.min(48, options?.pageSize ?? 12));
   const cursor = options?.lastDoc ?? null;
+  const sortBy = options?.sortBy ?? 'latest';
 
+  // Use unordered cursor pagination immediately if previous page already fell back
+  if (!options?.forceNoOrderIndex) {
+    try {
+      const orderField =
+        sortBy === 'most_viewed'
+          ? 'viewsCount'
+          : sortBy === 'most_liked'
+          ? 'likesCount'
+          : 'createdAt';
+      const orderDir = sortBy === 'oldest' ? 'asc' : 'desc';
+
+      const constraints = [
+        where('visibility', '==', 'public'),
+        where('status', '==', 'approved'),
+        orderBy(orderField, orderDir),
+        ...(cursor ? [startAfter(cursor)] : []),
+        limit(pageSize),
+      ];
+      const q = query(collection(db, 'videos'), ...constraints);
+      const snap = await getDocs(q);
+      const videos = snap.docs.map((d) =>
+        normalizeVideoDoc(d.id, d.data() as Record<string, unknown>)
+      );
+      return {
+        videos,
+        lastDoc: snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null,
+        hasMore: snap.docs.length === pageSize,
+        usedIndexFallback: false,
+      };
+    } catch (err) {
+      // Gracefully fall back ONLY when the composite index is missing.
+      // Never swallow permission-denied or network errors.
+      if (!isMissingIndexError(err)) {
+        handleFirestoreError(err, OperationType.LIST, 'videos');
+      }
+    }
+  }
+
+  // Index-free cursor pagination: reaches 100% of approved public videos without any composite index!
   try {
-    const constraints = [
+    const fallbackConstraints = [
       where('visibility', '==', 'public'),
       where('status', '==', 'approved'),
-      orderBy('createdAt', 'desc'),
       ...(cursor ? [startAfter(cursor)] : []),
       limit(pageSize),
     ];
-    const q = query(collection(db, 'videos'), ...constraints);
-    const snap = await getDocs(q);
-    const videos = snap.docs.map((d) =>
-      normalizeVideoDoc(d.id, d.data() as Record<string, unknown>)
+    const fallbackQuery = query(collection(db, 'videos'), ...fallbackConstraints);
+    const snap = await getDocs(fallbackQuery);
+    const videos = sortByNewest(
+      snap.docs.map((d) => normalizeVideoDoc(d.id, d.data() as Record<string, unknown>))
     );
     return {
       videos,
       lastDoc: snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null,
       hasMore: snap.docs.length === pageSize,
-      usedIndexFallback: false,
+      usedIndexFallback: true,
     };
-  } catch (err) {
-    // Gracefully fall back ONLY when the composite index (visibility, status, createdAt) is missing.
-    // Never swallow permission-denied or network errors.
-    if (!isMissingIndexError(err)) {
-      handleFirestoreError(err, OperationType.LIST, 'videos');
-    }
-
-    try {
-      const fallbackLimit = Math.max(pageSize * 3, 36);
-      const fallbackQuery = query(
-        collection(db, 'videos'),
-        where('visibility', '==', 'public'),
-        where('status', '==', 'approved'),
-        limit(fallbackLimit)
-      );
-      const snap = await getDocs(fallbackQuery);
-      const videos = sortByNewest(
-        snap.docs.map((d) => normalizeVideoDoc(d.id, d.data() as Record<string, unknown>))
-      );
-      return {
-        videos,
-        lastDoc: null,
-        hasMore: false,
-        usedIndexFallback: true,
-      };
-    } catch (fallbackErr) {
-      handleFirestoreError(fallbackErr, OperationType.LIST, 'videos');
-    }
+  } catch (fallbackErr) {
+    handleFirestoreError(fallbackErr, OperationType.LIST, 'videos');
   }
 }
 
@@ -451,19 +324,94 @@ export async function fetchCreatorPublicVideos(
   }
 }
 
-export async function fetchUserVideos(ownerId: string): Promise<VideoContent[]> {
+export interface PaginatedVideosResult {
+  videos: VideoContent[];
+  lastDoc: QueryDocumentSnapshot<DocumentData> | null;
+  hasMore: boolean;
+}
+
+export async function fetchUserVideosPage(
+  ownerId: string,
+  options?: {
+    pageSize?: number;
+    lastDoc?: QueryDocumentSnapshot<DocumentData> | null;
+  }
+): Promise<PaginatedVideosResult> {
+  const pageSize = Math.max(1, Math.min(60, options?.pageSize ?? 24));
+  const cursor = options?.lastDoc ?? null;
+
   try {
     const q = query(
       collection(db, 'videos'),
       where('ownerId', '==', ownerId),
-      limit(50)
+      ...(cursor ? [startAfter(cursor)] : []),
+      limit(pageSize)
     );
     const snap = await getDocs(q);
-    return sortByNewest(
-      snap.docs.map((d) => normalizeVideoDoc(d.id, d.data() as Record<string, unknown>))
-    );
+    return {
+      videos: sortByNewest(
+        snap.docs.map((d) => normalizeVideoDoc(d.id, d.data() as Record<string, unknown>))
+      ),
+      lastDoc: snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null,
+      hasMore: snap.docs.length === pageSize,
+    };
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, `videos?ownerId=${ownerId}`);
+  }
+}
+
+export async function fetchUserVideos(ownerId: string, maxCount = 50): Promise<VideoContent[]> {
+  const page = await fetchUserVideosPage(ownerId, { pageSize: maxCount });
+  return page.videos;
+}
+
+/**
+ * Quota-efficient duplicate YouTube ID lookup for an owner.
+ * Queries only the candidate IDs in Firestore `in` chunks of 30 (max allowed by Firestore).
+ * Falls back gracefully to a bounded owner query if a composite index is unavailable.
+ */
+export async function findExistingYouTubeIdsForUser(
+  ownerId: string,
+  candidateIds: string[]
+): Promise<Set<string>> {
+  const uniqueIds = Array.from(new Set(candidateIds.filter((id) => /^[a-zA-Z0-9_-]{11}$/.test(id))));
+  const found = new Set<string>();
+  if (!ownerId || uniqueIds.length === 0) return found;
+
+  const CHUNK_SIZE = 30;
+  try {
+    for (let i = 0; i < uniqueIds.length; i += CHUNK_SIZE) {
+      const chunk = uniqueIds.slice(i, i + CHUNK_SIZE);
+      const q = query(
+        collection(db, 'videos'),
+        where('ownerId', '==', ownerId),
+        where('youtubeVideoId', 'in', chunk)
+      );
+      const snap = await getDocs(q);
+      snap.docs.forEach((d) => {
+        const ytId = (d.data() as { youtubeVideoId?: unknown }).youtubeVideoId;
+        if (typeof ytId === 'string' && ytId) {
+          found.add(ytId);
+        }
+      });
+    }
+    return found;
+  } catch (err) {
+    if (!isMissingIndexError(err)) {
+      console.warn('Could not run duplicate YouTube ID check:', err);
+      return found;
+    }
+    // Index-free fallback: inspect owner's recent videos (bounded for quota safety)
+    try {
+      const recent = await fetchUserVideos(ownerId, 100);
+      const recentSet = extractYouTubeIds(recent);
+      uniqueIds.forEach((id) => {
+        if (recentSet.has(id)) found.add(id);
+      });
+    } catch {
+      // Non-blocking fallback
+    }
+    return found;
   }
 }
 
@@ -480,16 +428,35 @@ export function extractYouTubeIds(videos: VideoContent[]): Set<string> {
   return ids;
 }
 
-export async function fetchAllVideosForAdmin(): Promise<VideoContent[]> {
+export async function fetchAllVideosForAdminPage(options?: {
+  pageSize?: number;
+  lastDoc?: QueryDocumentSnapshot<DocumentData> | null;
+}): Promise<PaginatedVideosResult> {
+  const pageSize = Math.max(1, Math.min(100, options?.pageSize ?? 40));
+  const cursor = options?.lastDoc ?? null;
+
   try {
-    const q = query(collection(db, 'videos'), limit(60));
-    const snap = await getDocs(q);
-    return sortByNewest(
-      snap.docs.map((d) => normalizeVideoDoc(d.id, d.data() as Record<string, unknown>))
+    const q = query(
+      collection(db, 'videos'),
+      ...(cursor ? [startAfter(cursor)] : []),
+      limit(pageSize)
     );
+    const snap = await getDocs(q);
+    return {
+      videos: sortByNewest(
+        snap.docs.map((d) => normalizeVideoDoc(d.id, d.data() as Record<string, unknown>))
+      ),
+      lastDoc: snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null,
+      hasMore: snap.docs.length === pageSize,
+    };
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, 'videos');
   }
+}
+
+export async function fetchAllVideosForAdmin(): Promise<VideoContent[]> {
+  const page = await fetchAllVideosForAdminPage({ pageSize: 60 });
+  return page.videos;
 }
 
 export async function fetchUserLikedVideoIds(userId: string): Promise<string[]> {
@@ -534,16 +501,11 @@ export async function createVideoRecord(params: CreateVideoParams): Promise<Vide
     throw new Error(`File size exceeds maximum limit of ${MEDIA_LIMITS.maxVideoSizeMB} MB.`);
   }
 
-  // Enforce per-user upload cap (cost protection on free plan) & duplicate YouTube check in 1 query
-  const existing =
-    params.existingVideosCache ?? (await fetchUserVideos(params.ownerId));
-  if (!params.isAdmin && existing.length >= MEDIA_LIMITS.maxVideosPerUser) {
-    throw new Error(
-      `You have reached the free-plan limit of ${MEDIA_LIMITS.maxVideosPerUser} videos per account. Delete an older video before adding a new one.`
-    );
-  }
+  // Duplicate YouTube check only (zero arbitrary per-user video count cap)
   if (params.sourceType === 'youtube' && params.youtubeVideoId) {
-    const existingYouTubeIds = extractYouTubeIds(existing);
+    const existingYouTubeIds = params.existingVideosCache
+      ? extractYouTubeIds(params.existingVideosCache)
+      : await findExistingYouTubeIdsForUser(params.ownerId, [params.youtubeVideoId]);
     if (existingYouTubeIds.has(params.youtubeVideoId)) {
       throw new Error('This YouTube video has already been added to your uploads.');
     }
@@ -607,9 +569,10 @@ export async function createVideoRecord(params: CreateVideoParams): Promise<Vide
 }
 
 /**
- * Validates and saves up to 10 YouTube videos for the authenticated user as separate
- * Firestore documents inside `videos/{videoId}`. Uses a single bounded query to check
- * both duplicates and free-plan account limits, and reports per-video results cleanly.
+ * Validates and saves any number of YouTube videos for the authenticated user as separate
+ * Firestore documents inside `videos/{videoId}` with zero arbitrary count cap.
+ * Writes in safe Firestore `writeBatch` chunks (default 25, well below Firestore's 500-op limit),
+ * falling back to per-item writes only if a chunk fails so valid items still succeed.
  */
 export async function createYouTubeVideosBatch(params: {
   ownerId: string;
@@ -619,24 +582,43 @@ export async function createYouTubeVideosBatch(params: {
   items: YouTubeBatchItemInput[];
   onProgress?: (completed: number, total: number, lastResult: YouTubeBatchItemResult) => void;
 }): Promise<YouTubeBatchItemResult[]> {
-  const limitedItems = params.items.slice(0, MEDIA_LIMITS.maxYouTubeBatchSize);
-  const total = limitedItems.length;
+  const items = params.items;
+  const total = items.length;
   if (total === 0) return [];
 
-  // Single bounded read for duplicate detection & account quota enforcement
-  const existingVideos = await fetchUserVideos(params.ownerId);
-  const existingYouTubeIds = extractYouTubeIds(existingVideos);
+  // Extract candidate YouTube IDs upfront for a quota-friendly duplicate lookup
+  const candidateIds = items
+    .map((item) => parseYouTubeVideoId(item.url))
+    .filter((id): id is string => Boolean(id));
+  const existingYouTubeIds = await findExistingYouTubeIdsForUser(params.ownerId, candidateIds);
   const savedBatchIds = new Set<string>();
-  let totalCountAfterSaves = existingVideos.length;
 
   const results: YouTubeBatchItemResult[] = [];
+  let completed = 0;
+
+  interface PreparedWrite {
+    entryId: string;
+    videoId: string;
+    title: string;
+    youtubeVideoId: string;
+    payload: Record<string, unknown>;
+  }
+
+  const prepared: PreparedWrite[] = [];
+  const initialStatus: VideoModerationStatus = params.isAdmin ? 'approved' : 'pending';
+  const cleanOwnerName = params.ownerName.trim().slice(0, 120) || 'COATC Member';
+  const cleanOwnerPhoto =
+    params.ownerPhotoURL && isValidHttpsUrl(params.ownerPhotoURL, MEDIA_LIMITS.maxUrlLength)
+      ? params.ownerPhotoURL.trim()
+      : undefined;
 
   for (let i = 0; i < total; i++) {
-    const item = limitedItems[i];
+    const item = items[i];
     const cleanTitle = item.title.trim().slice(0, MEDIA_LIMITS.maxTitleLength);
     const parsedId = parseYouTubeVideoId(item.url);
 
     const recordFailure = (error: string, ytId?: string) => {
+      completed += 1;
       const res: YouTubeBatchItemResult = {
         entryId: item.entryId,
         title: cleanTitle || `Video #${i + 1}`,
@@ -645,7 +627,7 @@ export async function createYouTubeVideosBatch(params: {
         error,
       };
       results.push(res);
-      params.onProgress?.(i + 1, total, res);
+      params.onProgress?.(completed, total, res);
     };
 
     if (!parsedId) {
@@ -693,25 +675,16 @@ export async function createYouTubeVideosBatch(params: {
       continue;
     }
 
-    if (!params.isAdmin && totalCountAfterSaves >= MEDIA_LIMITS.maxVideosPerUser) {
-      recordFailure(
-        `Free-plan limit reached (${MEDIA_LIMITS.maxVideosPerUser} videos per account). Delete an older video to add more.`,
-        parsedId
-      );
-      continue;
-    }
-
     const videoId = `vid_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 9)}`;
-    const initialStatus: VideoModerationStatus = params.isAdmin ? 'approved' : 'pending';
     const canonicalUrl = getCanonicalYouTubeUrl(parsedId);
     const thumbnailUrl = customThumb || getYouTubeThumbnailUrl(parsedId);
 
     const payload: Record<string, unknown> = {
       id: videoId,
       ownerId: params.ownerId,
-      ownerName: params.ownerName.trim().slice(0, 120) || 'COATC Member',
+      ownerName: cleanOwnerName,
       creatorId: params.ownerId,
-      creatorName: params.ownerName.trim().slice(0, 120) || 'COATC Member',
+      creatorName: cleanOwnerName,
       title: cleanTitle,
       description: item.description.trim().slice(0, MEDIA_LIMITS.maxDescriptionLength),
       category: item.category.trim().slice(0, 80),
@@ -734,40 +707,90 @@ export async function createYouTubeVideosBatch(params: {
       updatedAt: serverTimestamp(),
     };
 
-    if (params.ownerPhotoURL && isValidHttpsUrl(params.ownerPhotoURL, MEDIA_LIMITS.maxUrlLength)) {
-      payload.ownerPhotoURL = params.ownerPhotoURL.trim();
-      payload.creatorPhotoURL = params.ownerPhotoURL.trim();
+    if (cleanOwnerPhoto) {
+      payload.ownerPhotoURL = cleanOwnerPhoto;
+      payload.creatorPhotoURL = cleanOwnerPhoto;
     }
 
+    savedBatchIds.add(parsedId);
+    prepared.push({
+      entryId: item.entryId,
+      videoId,
+      title: cleanTitle,
+      youtubeVideoId: parsedId,
+      payload,
+    });
+  }
+
+  // Commit prepared writes in safe Firestore batch chunks (25 docs per commit, far below 500 limit)
+  const chunkSize = MEDIA_LIMITS.firestoreWriteChunkSize;
+  for (let start = 0; start < prepared.length; start += chunkSize) {
+    const chunk = prepared.slice(start, start + chunkSize);
+    const batch = writeBatch(db);
+    chunk.forEach((p) => {
+      batch.set(doc(db, 'videos', p.videoId), p.payload);
+    });
+
     try {
-      await setDoc(doc(db, 'videos', videoId), payload);
-      savedBatchIds.add(parsedId);
-      existingYouTubeIds.add(parsedId);
-      totalCountAfterSaves += 1;
-      const saved = normalizeVideoDoc(videoId, {
-        ...payload,
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
+      await batch.commit();
+      const nowIso = new Date().toISOString();
+      chunk.forEach((p) => {
+        existingYouTubeIds.add(p.youtubeVideoId);
+        completed += 1;
+        const saved = normalizeVideoDoc(p.videoId, {
+          ...p.payload,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        });
+        const res: YouTubeBatchItemResult = {
+          entryId: p.entryId,
+          title: p.title,
+          youtubeVideoId: p.youtubeVideoId,
+          status: 'saved',
+          video: saved,
+        };
+        results.push(res);
+        params.onProgress?.(completed, total, res);
       });
-      const res: YouTubeBatchItemResult = {
-        entryId: item.entryId,
-        title: cleanTitle,
-        youtubeVideoId: parsedId,
-        status: 'saved',
-        video: saved,
-      };
-      results.push(res);
-      params.onProgress?.(i + 1, total, res);
-    } catch (err: unknown) {
-      // Preserve structured console diagnostics via handleFirestoreError-compatible logging
-      console.error('Firestore Error (batch item): ', {
-        path: `videos/${videoId}`,
-        error: err instanceof Error ? err.message : String(err),
-      });
-      recordFailure(
-        getFriendlyFirestoreError(err, 'Could not save this video to Firestore.'),
-        parsedId
-      );
+    } catch (chunkErr) {
+      console.warn('Batch chunk commit failed; retrying items individually:', chunkErr);
+      for (const p of chunk) {
+        try {
+          await setDoc(doc(db, 'videos', p.videoId), p.payload);
+          existingYouTubeIds.add(p.youtubeVideoId);
+          completed += 1;
+          const nowIso = new Date().toISOString();
+          const saved = normalizeVideoDoc(p.videoId, {
+            ...p.payload,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          });
+          const res: YouTubeBatchItemResult = {
+            entryId: p.entryId,
+            title: p.title,
+            youtubeVideoId: p.youtubeVideoId,
+            status: 'saved',
+            video: saved,
+          };
+          results.push(res);
+          params.onProgress?.(completed, total, res);
+        } catch (err: unknown) {
+          console.error('Firestore Error (batch item): ', {
+            path: `videos/${p.videoId}`,
+            error: err instanceof Error ? err.message : String(err),
+          });
+          completed += 1;
+          const res: YouTubeBatchItemResult = {
+            entryId: p.entryId,
+            title: p.title,
+            youtubeVideoId: p.youtubeVideoId,
+            status: 'failed',
+            error: getFriendlyFirestoreError(err, 'Could not save this video to Firestore.'),
+          };
+          results.push(res);
+          params.onProgress?.(completed, total, res);
+        }
+      }
     }
   }
 
@@ -783,27 +806,48 @@ export async function updateVideoMetadata(
   const category = data.category.trim().slice(0, 80);
   const districtObj = getDistrictById(data.districtId);
   const town = data.town.trim().slice(0, 100);
-  const thumbnailUrl = (data.thumbnailUrl || '').trim() || DEFAULT_VIDEO_THUMBNAIL;
+  const customThumb = (data.thumbnailUrl || '').trim();
 
   if (!title) throw new Error('Video title cannot be empty.');
   if (!districtObj) throw new Error('Please select a valid district in Odisha.');
   if (!town) throw new Error('Please select or enter a town.');
-  if (!isValidHttpsUrl(thumbnailUrl, MEDIA_LIMITS.maxUrlLength)) {
-    throw new Error('Thumbnail URL must be a valid HTTPS image link.');
+
+  const updates: Record<string, unknown> = {
+    title,
+    description,
+    category,
+    districtId: districtObj.id,
+    district: districtObj.name.slice(0, 80),
+    town,
+    visibility: data.visibility,
+    updatedAt: serverTimestamp(),
+  };
+
+  let parsedYouTubeId: string | null = null;
+  if (typeof data.youtubeUrl === 'string' && data.youtubeUrl.trim().length > 0) {
+    parsedYouTubeId = parseYouTubeVideoId(data.youtubeUrl);
+    if (!parsedYouTubeId) {
+      throw new Error(
+        'Invalid YouTube URL. Please use a valid youtube.com/watch, youtu.be, or YouTube Shorts link.'
+      );
+    }
+    updates.sourceType = 'youtube';
+    updates.youtubeVideoId = parsedYouTubeId;
+    updates.videoUrl = getCanonicalYouTubeUrl(parsedYouTubeId);
+    updates.fileSize = 0;
   }
 
+  const finalThumbnail =
+    customThumb ||
+    (parsedYouTubeId ? getYouTubeThumbnailUrl(parsedYouTubeId) : DEFAULT_VIDEO_THUMBNAIL);
+
+  if (!isValidHttpsUrl(finalThumbnail, MEDIA_LIMITS.maxUrlLength)) {
+    throw new Error('Thumbnail URL must be a valid HTTPS image link.');
+  }
+  updates.thumbnailUrl = finalThumbnail;
+
   try {
-    await updateDoc(doc(db, 'videos', videoId), {
-      title,
-      description,
-      category,
-      districtId: districtObj.id,
-      district: districtObj.name.slice(0, 80),
-      town,
-      thumbnailUrl,
-      visibility: data.visibility,
-      updatedAt: serverTimestamp(),
-    });
+    await updateDoc(doc(db, 'videos', videoId), updates);
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `videos/${videoId}`);
   }
@@ -829,12 +873,6 @@ export async function deleteVideoRecord(video: VideoContent): Promise<void> {
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `videos/${video.id}`);
   }
-
-  // Clean up associated Storage objects (best-effort)
-  await Promise.all([
-    deleteStorageFileSafe(video.storagePath),
-    deleteStorageFileSafe(video.thumbnailStoragePath),
-  ]);
 }
 
 export async function toggleVideoLikeAtomic(

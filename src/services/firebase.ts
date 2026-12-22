@@ -1,11 +1,10 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider } from 'firebase/auth';
 import { getFirestore, doc, getDocFromServer } from 'firebase/firestore';
-import { getStorage } from 'firebase/storage';
 import firebaseConfig from '../../firebase-applet-config.json';
 import { UserRole } from '../types';
 
-// Initialize Firebase SDK cleanly
+// Initialize Firebase SDK cleanly (Auth + Firestore only; zero Firebase Storage dependency)
 const app = !getApps().length ? initializeApp(firebaseConfig) : getApp();
 
 export const auth = getAuth(app);
@@ -13,44 +12,6 @@ export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
-export const storageBucketName = firebaseConfig.storageBucket || '';
-export const isStorageConfigured = Boolean(storageBucketName);
-export const storage = getStorage(app);
-
-export type StorageAvailability = 'checking' | 'available' | 'not_provisioned' | 'unknown';
-
-let cachedStorageStatus: StorageAvailability | null = null;
-
-/**
- * Non-destructive check to detect whether the Firebase Storage bucket actually exists
- * before prompting mobile users to upload a large MP4 file.
- * Does NOT enable billing or modify project resources.
- */
-export async function checkStorageAvailability(forceRefresh = false): Promise<StorageAvailability> {
-  if (!isStorageConfigured) return 'not_provisioned';
-  if (!forceRefresh && cachedStorageStatus) return cachedStorageStatus;
-
-  try {
-    const res = await fetch(
-      `https://firebasestorage.googleapis.com/v0/b/${encodeURIComponent(storageBucketName)}/o?maxResults=1`,
-      { method: 'GET' }
-    );
-    if (res.status === 404) {
-      cachedStorageStatus = 'not_provisioned';
-      return cachedStorageStatus;
-    }
-    // 200 (listable) or 401/403 (bucket exists and protected by rules) both mean Storage is active.
-    if (res.ok || res.status === 401 || res.status === 403) {
-      cachedStorageStatus = 'available';
-      return cachedStorageStatus;
-    }
-    cachedStorageStatus = 'unknown';
-    return cachedStorageStatus;
-  } catch {
-    cachedStorageStatus = 'unknown';
-    return cachedStorageStatus;
-  }
-}
 
 export const PUBLIC_SIGNUP_ROLES: readonly UserRole[] = [
   'fan',

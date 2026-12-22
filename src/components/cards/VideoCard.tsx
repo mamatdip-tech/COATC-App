@@ -11,14 +11,20 @@ import {
   Lock,
   Globe,
   Film,
+  Maximize2,
+  X,
 } from 'lucide-react';
 import { VideoContent } from '../../types';
-import { formatRelativeDate, formatViewsCount } from '../../config/media';
+import { formatRelativeDate, formatViewsCount, parseYouTubeVideoId } from '../../config/media';
+import { YouTubeEmbedPlayer } from '../common/YouTubeEmbedPlayer';
 import type { CreatorProfileTarget } from '../modals/CreatorProfileModal';
 
 interface VideoCardProps {
   video: VideoContent;
   onPlay: (video: VideoContent) => void;
+  isInlinePlaying?: boolean;
+  onToggleInlinePlay?: (video: VideoContent | null) => void;
+  onGenuineView?: (video: VideoContent) => void;
   onOpenCreator?: (creator: CreatorProfileTarget) => void;
   liked?: boolean;
   onLike?: (video: VideoContent) => void;
@@ -46,6 +52,9 @@ function getInitials(name: string): string {
 export const VideoCard: React.FC<VideoCardProps> = ({
   video,
   onPlay,
+  isInlinePlaying = false,
+  onToggleInlinePlay,
+  onGenuineView,
   onOpenCreator,
   liked = false,
   onLike,
@@ -61,6 +70,18 @@ export const VideoCard: React.FC<VideoCardProps> = ({
   const creatorLabel = video.ownerName || video.creatorName || 'COATC Member';
   const creatorAvatar = video.creatorPhotoURL || '';
   const hasValidThumb = Boolean(video.thumbnailUrl) && !thumbFailed;
+  const resolvedYouTubeId =
+    video.youtubeVideoId || parseYouTubeVideoId(video.videoUrl || '') || null;
+  const canPlayInline = Boolean(resolvedYouTubeId && onToggleInlinePlay);
+
+  const handleMediaClick = () => {
+    if (isInlinePlaying) return;
+    if (canPlayInline) {
+      onToggleInlinePlay?.(video);
+    } else {
+      onPlay(video);
+    }
+  };
 
   const handleOpenCreator = (e: React.MouseEvent) => {
     if (!onOpenCreator) return;
@@ -97,72 +118,120 @@ export const VideoCard: React.FC<VideoCardProps> = ({
   return (
     <article
       id={`video-card-${video.id}`}
-      onClick={() => onPlay(video)}
-      className="group bg-white rounded-2xl border border-stone-200/80 overflow-hidden flex flex-col justify-between hover:border-amber-300 hover:shadow-md transition-all cursor-pointer"
+      className="group bg-white rounded-2xl border border-stone-200/80 overflow-hidden flex flex-col justify-between hover:border-amber-300 hover:shadow-md transition-all"
     >
       <div>
-        {/* 16:9 Thumbnail Container (lazy loaded, zero-broken-image CSS fallback) */}
-        <div className="relative aspect-video w-full bg-stone-900 overflow-hidden">
-          {hasValidThumb ? (
-            <img
-              src={video.thumbnailUrl}
-              alt={video.title}
-              loading="lazy"
-              referrerPolicy="no-referrer"
-              onError={() => setThumbFailed(true)}
-              className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+        {/* 16:9 Media Container: Lite thumbnail until tapped, then responsive inline YouTube player */}
+        {isInlinePlaying && resolvedYouTubeId ? (
+          <div className="bg-stone-950">
+            <YouTubeEmbedPlayer
+              videoId={resolvedYouTubeId}
+              title={video.title}
+              autoplay
+              onPlayStart={() => onGenuineView?.(video)}
             />
-          ) : (
-            <div className="w-full h-full bg-gradient-to-br from-stone-800 via-stone-900 to-amber-950 flex flex-col items-center justify-center text-stone-400 gap-1.5">
-              <Film className="w-8 h-8 text-amber-500/70" />
-              <span className="text-[11px] font-medium text-stone-400 px-4 text-center line-clamp-1">
-                {video.category || 'COATC Video'}
-              </span>
-            </div>
-          )}
-
-          {/* Subtle gradient for overlay legibility */}
-          <div className="absolute inset-0 bg-gradient-to-t from-stone-950/60 via-transparent to-black/15 pointer-events-none" />
-
-          {/* Centered Play Trigger */}
-          <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-            <div className="w-12 h-12 rounded-full bg-stone-950/75 group-hover:bg-amber-600 text-white flex items-center justify-center shadow-lg transition-all group-hover:scale-110 pl-0.5 backdrop-blur-xs">
-              <Play className="w-5 h-5 fill-current" />
+            <div className="px-2.5 py-1.5 bg-stone-900 flex items-center justify-between gap-2 text-[11px]">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleInlinePlay?.(null);
+                  onPlay(video);
+                }}
+                className="text-stone-200 hover:text-white inline-flex items-center gap-1 font-semibold"
+              >
+                <Maximize2 className="w-3 h-3" />
+                <span>Expand & Details</span>
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleInlinePlay?.(null);
+                }}
+                aria-label="Close inline player"
+                className="text-stone-300 hover:text-white inline-flex items-center gap-1 font-semibold"
+              >
+                <X className="w-3.5 h-3.5" />
+                <span>Close</span>
+              </button>
             </div>
           </div>
-
-          {/* Minimal Source Indicator */}
-          <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5">
-            {video.sourceType === 'youtube' ? (
-              <span className="bg-red-600/95 text-white text-[10px] font-bold px-2 py-0.5 rounded-md inline-flex items-center gap-1 shadow-xs">
-                <Youtube className="w-3 h-3" />
-                <span>YouTube</span>
-              </span>
+        ) : (
+          <div
+            onClick={handleMediaClick}
+            role="button"
+            tabIndex={0}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                handleMediaClick();
+              }
+            }}
+            aria-label={`Play ${video.title}`}
+            className="relative aspect-video w-full bg-stone-900 overflow-hidden cursor-pointer"
+          >
+            {hasValidThumb ? (
+              <img
+                src={video.thumbnailUrl}
+                alt={video.title}
+                loading="lazy"
+                referrerPolicy="no-referrer"
+                onError={() => setThumbFailed(true)}
+                className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+              />
             ) : (
-              <span className="bg-emerald-700/95 text-white text-[10px] font-bold px-2 py-0.5 rounded-md inline-flex items-center gap-1 shadow-xs">
-                <ShieldCheck className="w-3 h-3 text-emerald-200" />
-                <span>MP4</span>
-              </span>
+              <div className="w-full h-full bg-gradient-to-br from-stone-800 via-stone-900 to-amber-950 flex flex-col items-center justify-center text-stone-400 gap-1.5">
+                <Film className="w-8 h-8 text-amber-500/70" />
+                <span className="text-[11px] font-medium text-stone-400 px-4 text-center line-clamp-1">
+                  {video.category || 'COATC Video'}
+                </span>
+              </div>
             )}
-          </div>
 
-          {/* Owner / My Uploads Visibility Indicator */}
-          {showStatusBadges && (
-            <div className="absolute top-2.5 right-2.5 flex items-center gap-1">
-              {video.visibility === 'private' ? (
-                <span className="bg-stone-950/85 text-white text-[10px] font-bold px-2 py-0.5 rounded-md inline-flex items-center gap-1">
-                  <Lock className="w-2.5 h-2.5" />
-                  Private
+            {/* Subtle gradient for overlay legibility */}
+            <div className="absolute inset-0 bg-gradient-to-t from-stone-950/60 via-transparent to-black/15 pointer-events-none" />
+
+            {/* Centered Play Trigger */}
+            <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+              <div className="w-12 h-12 rounded-full bg-stone-950/75 group-hover:bg-red-600 text-white flex items-center justify-center shadow-lg transition-all group-hover:scale-110 pl-0.5 backdrop-blur-xs">
+                <Play className="w-5 h-5 fill-current" />
+              </div>
+            </div>
+
+            {/* Minimal Source Indicator */}
+            <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5">
+              {video.sourceType === 'youtube' || resolvedYouTubeId ? (
+                <span className="bg-red-600/95 text-white text-[10px] font-bold px-2 py-0.5 rounded-md inline-flex items-center gap-1 shadow-xs">
+                  <Youtube className="w-3 h-3" />
+                  <span>YouTube</span>
                 </span>
               ) : (
-                <span className="bg-white/95 text-stone-800 text-[10px] font-bold px-2 py-0.5 rounded-md inline-flex items-center gap-1">
-                  <Globe className="w-2.5 h-2.5" />
-                  Public
+                <span className="bg-emerald-700/95 text-white text-[10px] font-bold px-2 py-0.5 rounded-md inline-flex items-center gap-1 shadow-xs">
+                  <ShieldCheck className="w-3 h-3 text-emerald-200" />
+                  <span>MP4</span>
                 </span>
               )}
             </div>
-          )}
-        </div>
+
+            {/* Owner / My Uploads Visibility Indicator */}
+            {showStatusBadges && (
+              <div className="absolute top-2.5 right-2.5 flex items-center gap-1">
+                {video.visibility === 'private' ? (
+                  <span className="bg-stone-950/85 text-white text-[10px] font-bold px-2 py-0.5 rounded-md inline-flex items-center gap-1">
+                    <Lock className="w-2.5 h-2.5" />
+                    Private
+                  </span>
+                ) : (
+                  <span className="bg-white/95 text-stone-800 text-[10px] font-bold px-2 py-0.5 rounded-md inline-flex items-center gap-1">
+                    <Globe className="w-2.5 h-2.5" />
+                    Public
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* YouTube-style Info Row: Creator Avatar + Title + Inline Metadata */}
         <div className="p-3 sm:p-3.5 flex items-start gap-3">
@@ -188,9 +257,13 @@ export const VideoCard: React.FC<VideoCardProps> = ({
           </button>
 
           <div className="min-w-0 flex-1 space-y-1">
-            <h3 className="font-display font-semibold text-sm text-stone-900 group-hover:text-amber-700 transition-colors line-clamp-2 leading-snug">
+            <button
+              type="button"
+              onClick={() => onPlay(video)}
+              className="text-left w-full font-display font-semibold text-sm text-stone-900 hover:text-amber-700 transition-colors line-clamp-2 leading-snug"
+            >
               {video.title}
-            </h3>
+            </button>
 
             <div className="flex items-center gap-1.5 min-w-0">
               <button

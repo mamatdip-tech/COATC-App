@@ -468,7 +468,7 @@ service cloud.firestore {
         && (
           // Tier 1: Trusted Admin moderation (approve, reject, remove, visibility)
           isAdmin()
-          // Tier 2: Owner editing safe metadata ONLY (cannot touch status, views, likes, shares, videoUrl, fileSize)
+          // Tier 2: Owner editing safe metadata or updating their own canonical YouTube link
           || (
             existing().ownerId == request.auth.uid
             && incoming().status == existing().status
@@ -484,8 +484,23 @@ service cloud.firestore {
               'town',
               'thumbnailUrl',
               'visibility',
+              'videoUrl',
+              'youtubeVideoId',
+              'sourceType',
+              'fileSize',
               'updatedAt'
             ])
+            && (
+              !incoming().diff(existing()).affectedKeys().hasAny(['videoUrl', 'youtubeVideoId', 'sourceType', 'fileSize'])
+              || (
+                incoming().sourceType == 'youtube'
+                && incoming().fileSize == 0
+                && ('youtubeVideoId' in incoming())
+                && incoming().youtubeVideoId is string
+                && incoming().youtubeVideoId.matches('^[a-zA-Z0-9_-]{11}$')
+                && incoming().videoUrl == 'https://www.youtube.com/watch?v=' + incoming().youtubeVideoId
+              )
+            )
           )
           // Tier 3: Authenticated user toggling their own atomic Like (+/- 1 paired with /interactions/{videoId}_{uid})
           || (

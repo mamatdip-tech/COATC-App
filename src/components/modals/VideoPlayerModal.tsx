@@ -1,7 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Youtube,
-  ShieldCheck,
   Heart,
   Share2,
   Flag,
@@ -11,17 +10,21 @@ import {
   Lock,
   Film,
   Eye,
+  ExternalLink,
 } from 'lucide-react';
 import { VideoContent } from '../../types';
 import { Modal } from '../common/Modal';
 import { Button } from '../common/UIComponents';
 import {
   DEFAULT_VIDEO_THUMBNAIL,
-  formatFileSize,
   formatRelativeDate,
   formatUploadDate,
   formatViewsCount,
+  getCanonicalYouTubeUrl,
+  getYouTubeThumbnailUrl,
+  parseYouTubeVideoId,
 } from '../../config/media';
+import { YouTubeEmbedPlayer } from '../common/YouTubeEmbedPlayer';
 import type { CreatorProfileTarget } from './CreatorProfileModal';
 
 interface VideoPlayerModalProps {
@@ -64,6 +67,10 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   const viewReportedForIdRef = useRef<string | null>(null);
   const onGenuineViewRef = useRef(onGenuineView);
 
+  const resolvedYouTubeId = video
+    ? video.youtubeVideoId || parseYouTubeVideoId(video.videoUrl || '')
+    : null;
+
   useEffect(() => {
     onGenuineViewRef.current = onGenuineView;
   }, [onGenuineView]);
@@ -74,29 +81,20 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     viewReportedForIdRef.current = null;
   }, [video?.id, isOpen]);
 
-  // For YouTube embeds, count a genuine view only after 4 seconds of intentional viewing
-  // inside the open player modal (no autoplay, cleared cleanly on close or video switch).
-  useEffect(() => {
-    if (!isOpen || !video || video.sourceType !== 'youtube' || !onGenuineViewRef.current) {
-      return;
-    }
-    const targetVideo = video;
-    const timer = window.setTimeout(() => {
-      if (viewReportedForIdRef.current !== targetVideo.id) {
-        viewReportedForIdRef.current = targetVideo.id;
-        onGenuineViewRef.current?.(targetVideo);
-      }
-    }, 4000);
-    return () => {
-      window.clearTimeout(timer);
-    };
-  }, [isOpen, video?.id, video?.sourceType]);
+  const handleGenuinePlaybackStart = () => {
+    if (!video || viewReportedForIdRef.current === video.id) return;
+    viewReportedForIdRef.current = video.id;
+    onGenuineViewRef.current?.(video);
+  };
 
   if (!video) return null;
 
   const creatorLabel = video.ownerName || video.creatorName || 'COATC Member';
   const creatorAvatar = video.creatorPhotoURL || '';
   const locationLabel = [video.town, video.district].filter(Boolean).join(', ');
+  const externalYouTubeHref = resolvedYouTubeId
+    ? getCanonicalYouTubeUrl(resolvedYouTubeId)
+    : null;
 
   const handleHtml5Play = () => {
     if (viewReportedForIdRef.current !== video.id) {
@@ -151,26 +149,25 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       >
         {/* Main Player Column */}
         <div className={hasRelated ? 'lg:col-span-2 space-y-4 min-w-0' : 'space-y-4 min-w-0'}>
-          {/* Responsive 16:9 Player — preload="none" & no autoPlay saves mobile data */}
+          {/* Responsive 16:9 Embedded Player (Android, iPhone, Desktop & Mobile Chrome) */}
           <div className="relative aspect-video w-full bg-black rounded-xl overflow-hidden shadow-inner">
-            {video.sourceType === 'youtube' && video.youtubeVideoId ? (
-              <iframe
-                key={video.youtubeVideoId}
-                src={`https://www.youtube.com/embed/${video.youtubeVideoId}?rel=0`}
+            {resolvedYouTubeId ? (
+              <YouTubeEmbedPlayer
+                key={resolvedYouTubeId}
+                videoId={resolvedYouTubeId}
                 title={video.title}
-                className="w-full h-full border-0"
-                allow="accelerometer; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                allowFullScreen
+                onPlayStart={handleGenuinePlaybackStart}
               />
             ) : playbackError ? (
               <div className="w-full h-full flex flex-col items-center justify-center p-6 text-center text-stone-200 space-y-2">
                 <AlertCircle className="w-8 h-8 text-amber-400" />
-                <p className="text-xs font-bold">Unable to stream this video</p>
+                <p className="text-xs font-bold">Unable to play this video</p>
                 <p className="text-[11px] text-stone-400 max-w-sm">
-                  The video file may have been removed, blocked by permissions, or uses an unsupported format.
+                  The video link may be invalid, private, or removed.
                 </p>
               </div>
             ) : (
+              /* Legacy fallback for any existing non-YouTube HTTPS video record */
               <video
                 key={video.videoUrl}
                 src={video.videoUrl}
@@ -260,7 +257,9 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                   {creatorLabel}
                 </p>
                 <p className="text-[11px] text-stone-500 truncate">
-                  {onOpenCreator ? 'View creator profile & videos' : video.district || 'COATC Member'}
+                  {onOpenCreator
+                    ? 'View creator profile & videos'
+                    : video.district || 'COATC Member'}
                 </p>
               </div>
             </button>
@@ -288,6 +287,18 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                 <span>Share</span>
               </Button>
 
+              {externalYouTubeHref && (
+                <a
+                  href={externalYouTubeHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="min-h-[40px] px-3 rounded-xl border border-stone-200 hover:bg-stone-50 text-xs font-semibold text-stone-700 inline-flex items-center gap-1.5 transition-colors"
+                >
+                  <ExternalLink className="w-3.5 h-3.5 text-red-600" />
+                  <span>YouTube</span>
+                </a>
+              )}
+
               {onReport && (
                 <Button
                   variant="outline"
@@ -309,19 +320,18 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
             </div>
           )}
 
-          {/* Bandwidth & Source Notice */}
-          {video.sourceType === 'youtube' ? (
+          {/* Playback Source Note */}
+          {resolvedYouTubeId ? (
             <p className="text-[11px] text-stone-500 flex items-center gap-1.5">
               <Youtube className="w-3.5 h-3.5 text-red-600 shrink-0" />
-              <span>Streams via YouTube with zero COATC storage bandwidth cost.</span>
+              <span>
+                Playing via YouTube embed with standard playback controls — works free on Android, iPhone & desktop without Firebase Storage.
+              </span>
             </p>
           ) : (
             <p className="text-[11px] text-stone-500 flex items-center gap-1.5">
-              <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-              <span>
-                Direct MP4 stream. Auto-download is disabled to save mobile data
-                {video.fileSize && video.fileSize > 0 ? ` (${formatFileSize(video.fileSize)})` : ''}.
-              </span>
+              <Film className="w-3.5 h-3.5 text-stone-500 shrink-0" />
+              <span>Legacy external video link. Tap play to stream with mobile controls.</span>
             </p>
           )}
         </div>
@@ -334,7 +344,13 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
             </h3>
             <div className="space-y-2.5 lg:max-h-[540px] lg:overflow-y-auto lg:pr-1">
               {relatedVideos.map((rel) => {
-                const isBroken = brokenRelatedIds.has(rel.id) || !rel.thumbnailUrl;
+                const relYtId = rel.youtubeVideoId || parseYouTubeVideoId(rel.videoUrl || '');
+                const relThumb =
+                  rel.thumbnailUrl && !brokenRelatedIds.has(rel.id)
+                    ? rel.thumbnailUrl
+                    : relYtId
+                    ? getYouTubeThumbnailUrl(relYtId)
+                    : '';
                 const relCreator = rel.ownerName || rel.creatorName || 'COATC Member';
                 return (
                   <button
@@ -344,9 +360,9 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                     className="w-full text-left flex gap-2.5 group rounded-xl p-1.5 -mx-1.5 hover:bg-stone-50 transition-colors"
                   >
                     <div className="relative w-36 aspect-video rounded-lg overflow-hidden bg-stone-900 shrink-0">
-                      {!isBroken ? (
+                      {relThumb && !brokenRelatedIds.has(rel.id) ? (
                         <img
-                          src={rel.thumbnailUrl}
+                          src={relThumb}
                           alt={rel.title}
                           loading="lazy"
                           referrerPolicy="no-referrer"

@@ -1,10 +1,8 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Search,
   Plus,
   Youtube,
-  ShieldCheck,
-  AlertTriangle,
   AlertCircle,
   Film,
   RefreshCw,
@@ -32,18 +30,15 @@ import {
   VIDEO_DISCOVERY_CATEGORIES,
   videoMatchesDiscoveryCategory,
 } from '../../config/categories';
-import { MEDIA_LIMITS } from '../../config/media';
+import { getFriendlyFirestoreError } from '../../services/firebase';
 import {
-  StorageAvailability,
-  checkStorageAvailability,
-  getFriendlyFirestoreError,
-} from '../../services/firebase';
-import {
+  VideoSortOrder,
   computeTrendingScore,
   deleteVideoRecord,
   fetchPublicVideosPage,
   fetchUserLikedVideoIds,
-  fetchUserVideos,
+  fetchUserVideosPage,
+  recordUniqueVideoView,
   toggleVideoLikeAtomic,
 } from '../../services/videoService';
 
@@ -55,9 +50,9 @@ export interface VideoStatsSyncEvent {
 }
 
 type FeedTab = 'all' | 'latest' | 'trending' | 'my_uploads';
-type SortOption = 'latest' | 'most_viewed' | 'most_liked';
 
 const PUBLIC_PAGE_SIZE = 12;
+const MY_UPLOADS_PAGE_SIZE = 24;
 
 interface VideosViewProps {
   onPlayVideo: (video: VideoContent) => void;
@@ -81,7 +76,7 @@ export const VideosView: React.FC<VideosViewProps> = ({
   onPublicVideosLoaded,
 }) => {
   const { categories } = useApp();
-  const { currentUser, userProfile } = useAuth();
+  const { currentUser, userProfile, isAdmin } = useAuth();
 
   const [feedTab, setFeedTab] = useState<FeedTab>('all');
   const [publicVideos, setPublicVideos] = useState<VideoContent[]>([]);
@@ -89,24 +84,30 @@ export const VideosView: React.FC<VideosViewProps> = ({
   const [localLikedIds, setLocalLikedIds] = useState<Set<string>>(new Set());
   const likedIds = sharedLikedIds ?? localLikedIds;
 
-  // Firestore pagination state (public approved videos only)
+  // Single active inline player ID (keeps mobile scrolling fast & prevents overlapping audio)
+  const [activeInlineVideoId, setActiveInlineVideoId] = useState<string | null>(null);
+
+  // Firestore cursor pagination state (public approved videos)
   const [lastPublicDoc, setLastPublicDoc] =
     useState<QueryDocumentSnapshot<DocumentData> | null>(null);
   const [hasMorePublic, setHasMorePublic] = useState(false);
-  const [loadingMore, setLoadingMore] = useState(false);
   const [usedIndexFallback, setUsedIndexFallback] = useState(false);
 
+  // Firestore cursor pagination state (My Uploads)
+  const [lastMyDoc, setLastMyDoc] =
+    useState<QueryDocumentSnapshot<DocumentData> | null>(null);
+  const [hasMoreMy, setHasMoreMy] = useState(false);
+
   const [loadingFeed, setLoadingFeed] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [feedError, setFeedError] = useState<string | null>(null);
   const [actionMsg, setActionMsg] = useState<string | null>(null);
-  const [storageStatus, setStorageStatus] = useState<StorageAvailability>('checking');
 
-  // Search & discovery filters
+  // Search, category, district & sorting
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
-  const [sourceFilter, setSourceFilter] = useState<'all' | 'youtube' | 'original'>('all');
   const [districtFilter, setDistrictFilter] = useState<string>('all');
-  const [sortOption, setSortOption] = useState<SortOption>('latest');
+  const [sortOption, setSortOption] = useState<VideoSortOrder>('latest');
 
   // Modals
   const [isUploadOpen, setIsUploadOpen] = useState(false);
@@ -115,18 +116,43 @@ export const VideosView: React.FC<VideosViewProps> = ({
   const [deletingVideo, setDeletingVideo] = useState<VideoContent | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
 
-  const loadStorageStatus = useCallback(async () => {
-    const status = await checkStorageAvailability();
-    setStorageStatus(status);
-  }, []);
+  const sentinelRef = useRef<HTMLDivElement | null>(null);
+
+  // Combine standard discovery categories with any extra admin-defined categories (e.g., Other)
+  const discoveryCategories = useMemo(() => {
+    const knownAliases = new Set<string>();
+    VIDEO_DISCOVERY_CATEGORIES.forEach((c) => {
+      knownAliases.add(c.label.toLowerCase());
+      c.aliases.forEach((a) => knownAliases.add(a.toLowerCase()));
+    });
+    const extras = categories
+      .filter((c) => c.trim() && !knownAliases.has(c.trim().toLowerCase()))
+      .map((label) => ({
+        id: label,
+        label,
+        aliases: [label],
+      }));
+    return [...VIDEO_DISCOVERY_CATEGORIES, ...extras];
+  }, [categories]);
+
+  const effectiveServerSort: VideoSortOrder =
+    feedTab === 'trending'
+      ? 'most_viewed'
+      : feedTab === 'latest'
+      ? 'latest'
+      : sortOption === 'title_asc' || sortOption === 'trending'
+      ? 'latest'
+      : sortOption;
 
   const loadVideos = useCallback(async () => {
     setLoadingFeed(true);
     setFeedError(null);
+    setActiveInlineVideoId(null);
     try {
       const page = await fetchPublicVideosPage({
         pageSize: PUBLIC_PAGE_SIZE,
         lastDoc: null,
+        sortBy: effectiveServerSort,
       });
       setPublicVideos(page.videos);
       setLastPublicDoc(page.lastDoc);
@@ -135,16 +161,20 @@ export const VideosView: React.FC<VideosViewProps> = ({
       onPublicVideosLoaded?.(page.videos);
 
       if (currentUser) {
-        const [mine, likes] = await Promise.all([
-          fetchUserVideos(currentUser.uid),
+        const [minePage, likes] = await Promise.all([
+          fetchUserVideosPage(currentUser.uid, { pageSize: MY_UPLOADS_PAGE_SIZE, lastDoc: null }),
           fetchUserLikedVideoIds(currentUser.uid),
         ]);
-        setMyVideos(mine);
+        setMyVideos(minePage.videos);
+        setLastMyDoc(minePage.lastDoc);
+        setHasMoreMy(minePage.hasMore);
         const likeSet = new Set(likes);
         setLocalLikedIds(likeSet);
         onLikedIdsLoaded?.(likeSet);
       } else {
         setMyVideos([]);
+        setLastMyDoc(null);
+        setHasMoreMy(false);
         const emptySet = new Set<string>();
         setLocalLikedIds(emptySet);
         onLikedIdsLoaded?.(emptySet);
@@ -159,16 +189,43 @@ export const VideosView: React.FC<VideosViewProps> = ({
     } finally {
       setLoadingFeed(false);
     }
-  }, [currentUser, onLikedIdsLoaded, onPublicVideosLoaded]);
+  }, [currentUser, effectiveServerSort, onLikedIdsLoaded, onPublicVideosLoaded]);
 
-  const handleLoadMore = async () => {
-    if (loadingMore || !hasMorePublic || !lastPublicDoc) return;
+  const handleLoadMore = useCallback(async () => {
+    if (loadingMore || loadingFeed) return;
+
+    if (feedTab === 'my_uploads') {
+      if (!currentUser || !hasMoreMy || !lastMyDoc) return;
+      setLoadingMore(true);
+      setFeedError(null);
+      try {
+        const page = await fetchUserVideosPage(currentUser.uid, {
+          pageSize: MY_UPLOADS_PAGE_SIZE,
+          lastDoc: lastMyDoc,
+        });
+        setMyVideos((prev) => {
+          const seen = new Set(prev.map((v) => v.id));
+          return [...prev, ...page.videos.filter((v) => !seen.has(v.id))];
+        });
+        setLastMyDoc(page.lastDoc);
+        setHasMoreMy(page.hasMore);
+      } catch (err: unknown) {
+        setFeedError(getFriendlyFirestoreError(err, 'Could not load more uploads.'));
+      } finally {
+        setLoadingMore(false);
+      }
+      return;
+    }
+
+    if (!hasMorePublic || !lastPublicDoc) return;
     setLoadingMore(true);
     setFeedError(null);
     try {
       const page = await fetchPublicVideosPage({
         pageSize: PUBLIC_PAGE_SIZE,
         lastDoc: lastPublicDoc,
+        sortBy: effectiveServerSort,
+        forceNoOrderIndex: usedIndexFallback,
       });
       setPublicVideos((prev) => {
         const seen = new Set(prev.map((v) => v.id));
@@ -188,15 +245,44 @@ export const VideosView: React.FC<VideosViewProps> = ({
     } finally {
       setLoadingMore(false);
     }
-  };
-
-  useEffect(() => {
-    void loadStorageStatus();
-  }, [loadStorageStatus]);
+  }, [
+    currentUser,
+    effectiveServerSort,
+    feedTab,
+    hasMoreMy,
+    hasMorePublic,
+    lastMyDoc,
+    lastPublicDoc,
+    loadingFeed,
+    loadingMore,
+    onPublicVideosLoaded,
+    usedIndexFallback,
+  ]);
 
   useEffect(() => {
     void loadVideos();
   }, [loadVideos]);
+
+  const canLoadMoreActiveTab = feedTab === 'my_uploads' ? hasMoreMy : hasMorePublic;
+
+  // Automatic Infinite Scroll via IntersectionObserver (with manual Load More button as fallback)
+  useEffect(() => {
+    const sentinel = sentinelRef.current;
+    if (!sentinel || !canLoadMoreActiveTab || loadingFeed || loadingMore) return;
+    if (typeof IntersectionObserver === 'undefined') return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          void handleLoadMore();
+        }
+      },
+      { rootMargin: '320px 0px' }
+    );
+
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [canLoadMoreActiveTab, loadingFeed, loadingMore, handleLoadMore]);
 
   // Keep feed card like and view counts synchronized with VideoPlayerModal & CreatorProfileModal
   useEffect(() => {
@@ -219,6 +305,25 @@ export const VideosView: React.FC<VideosViewProps> = ({
     setMyVideos(patch);
   }, [statsSync, onPublicVideosLoaded]);
 
+  const handleInlineGenuineView = useCallback(
+    async (video: VideoContent) => {
+      if (!currentUser) return;
+      const recorded = await recordUniqueVideoView(video.id, currentUser.uid);
+      if (!recorded) return;
+      const inc = (list: VideoContent[]) =>
+        list.map((v) =>
+          v.id === video.id ? { ...v, viewsCount: (v.viewsCount || 0) + 1 } : v
+        );
+      setPublicVideos((prev) => {
+        const next = inc(prev);
+        onPublicVideosLoaded?.(next);
+        return next;
+      });
+      setMyVideos(inc);
+    },
+    [currentUser, onPublicVideosLoaded]
+  );
+
   const activeList = feedTab === 'my_uploads' ? myVideos : publicVideos;
 
   const filteredAndSortedVideos = useMemo(() => {
@@ -228,54 +333,58 @@ export const VideosView: React.FC<VideosViewProps> = ({
       const matchSearch =
         !q ||
         v.title.toLowerCase().includes(q) ||
+        (v.description || '').toLowerCase().includes(q) ||
         (v.ownerName || v.creatorName || '').toLowerCase().includes(q) ||
         (v.category || '').toLowerCase().includes(q) ||
         (v.town || '').toLowerCase().includes(q) ||
-        (v.district || '').toLowerCase().includes(q);
+        (v.district || '').toLowerCase().includes(q) ||
+        (v.youtubeVideoId || '').toLowerCase().includes(q);
       const matchCategory = videoMatchesDiscoveryCategory(v.category, categoryFilter);
-      const matchSource = sourceFilter === 'all' || v.sourceType === sourceFilter;
       const matchDistrict = districtFilter === 'all' || v.districtId === districtFilter;
-      return matchSearch && matchCategory && matchSource && matchDistrict;
+      return matchSearch && matchCategory && matchDistrict;
     });
 
     const sorted = [...filtered];
-    if (feedTab === 'trending') {
+    const effectiveSort: VideoSortOrder =
+      feedTab === 'trending' && sortOption === 'latest' ? 'trending' : sortOption;
+
+    if (effectiveSort === 'trending') {
       sorted.sort((a, b) => {
         const diff = computeTrendingScore(b) - computeTrendingScore(a);
         if (diff !== 0) return diff;
         return (b.createdAt || '').localeCompare(a.createdAt || '');
       });
-    } else if (feedTab === 'latest') {
-      sorted.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
-    } else if (sortOption === 'most_viewed') {
+    } else if (effectiveSort === 'oldest') {
+      sorted.sort((a, b) => (a.createdAt || '').localeCompare(b.createdAt || ''));
+    } else if (effectiveSort === 'most_viewed') {
       sorted.sort((a, b) => {
         const diff = (b.viewsCount || 0) - (a.viewsCount || 0);
         if (diff !== 0) return diff;
         return (b.createdAt || '').localeCompare(a.createdAt || '');
       });
-    } else if (sortOption === 'most_liked') {
+    } else if (effectiveSort === 'most_liked') {
       sorted.sort((a, b) => {
         const diff = (b.likesCount || 0) - (a.likesCount || 0);
         if (diff !== 0) return diff;
         return (b.createdAt || '').localeCompare(a.createdAt || '');
       });
+    } else if (effectiveSort === 'title_asc') {
+      sorted.sort((a, b) => (a.title || '').localeCompare(b.title || ''));
     } else {
       sorted.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
     }
 
     return sorted;
-  }, [activeList, search, categoryFilter, sourceFilter, districtFilter, feedTab, sortOption]);
+  }, [activeList, search, categoryFilter, districtFilter, feedTab, sortOption]);
 
   const hasActiveFilters =
     search.trim().length > 0 ||
     categoryFilter !== 'all' ||
-    sourceFilter !== 'all' ||
     districtFilter !== 'all';
 
   const clearFilters = () => {
     setSearch('');
     setCategoryFilter('all');
-    setSourceFilter('all');
     setDistrictFilter('all');
   };
 
@@ -289,6 +398,7 @@ export const VideosView: React.FC<VideosViewProps> = ({
   };
 
   const handleEdit = (video: VideoContent) => {
+    setActiveInlineVideoId(null);
     setEditingVideo(video);
     setIsUploadOpen(true);
   };
@@ -299,6 +409,9 @@ export const VideosView: React.FC<VideosViewProps> = ({
     setFeedError(null);
     try {
       await deleteVideoRecord(deletingVideo);
+      if (activeInlineVideoId === deletingVideo.id) {
+        setActiveInlineVideoId(null);
+      }
       setActionMsg(`Deleted "${deletingVideo.title}".`);
       setDeletingVideo(null);
       await loadVideos();
@@ -366,6 +479,16 @@ export const VideosView: React.FC<VideosViewProps> = ({
     }
   };
 
+  const handleTabChange = (nextTab: FeedTab) => {
+    setFeedTab(nextTab);
+    setActiveInlineVideoId(null);
+    if (nextTab === 'trending') {
+      setSortOption('trending');
+    } else if (nextTab === 'latest') {
+      setSortOption('latest');
+    }
+  };
+
   return (
     <div className="space-y-4 sm:space-y-5 pb-20">
       {/* Header */}
@@ -396,31 +519,18 @@ export const VideosView: React.FC<VideosViewProps> = ({
             className="min-h-[42px] flex-1 sm:flex-none flex items-center justify-center gap-1.5 font-bold whitespace-nowrap shrink-0"
           >
             <Plus className="w-4 h-4" />
-            <span>Upload Video</span>
+            <span>Add YouTube Video</span>
           </Button>
         </div>
       </div>
 
-      {/* Spark Free Plan / Cost Protection & Storage Status Banner */}
-      {storageStatus === 'not_provisioned' ? (
-        <div className="p-3 bg-amber-50 border border-amber-200 rounded-2xl text-xs text-amber-900 flex items-start gap-2.5">
-          <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-          <div className="space-y-0.5">
-            <p className="font-bold">Spark Free Plan Notice: Firebase Storage Not Activated</p>
-            <p className="text-[11px] text-amber-800/90 leading-relaxed">
-              The Storage bucket returned <strong>404 Not Found</strong>. COATC stays strictly on the free plan with zero billing. Publish videos right now using <strong>1–10 YouTube Links</strong> or direct HTTPS MP4 URLs.
-            </p>
-          </div>
-        </div>
-      ) : (
-        <div className="p-2.5 bg-stone-50 border border-stone-200 rounded-xl text-[11px] text-stone-600 flex items-start gap-2">
-          <Info className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-          <span>
-            Free-plan limits: max {MEDIA_LIMITS.maxVideoSizeMB} MB per MP4 upload · up to{' '}
-            {MEDIA_LIMITS.maxVideosPerUser} videos per account. YouTube links save storage bandwidth.
-          </span>
-        </div>
-      )}
+      {/* YouTube-Powered Free Playback Notice */}
+      <div className="p-2.5 bg-stone-50 border border-stone-200 rounded-xl text-[11px] text-stone-600 flex items-start gap-2">
+        <Youtube className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+        <span>
+          Tap any video to play directly inside COATC via responsive YouTube embeds — no Firebase Storage required and no fixed video count limit. Videos with embedding disabled offer a one-tap Watch on YouTube fallback.
+        </span>
+      </div>
 
       {/* Feedback / Error Banners */}
       {actionMsg && (
@@ -456,7 +566,7 @@ export const VideosView: React.FC<VideosViewProps> = ({
       <div className="flex items-center gap-1 border-b border-stone-200 overflow-x-auto text-xs font-bold">
         <button
           type="button"
-          onClick={() => setFeedTab('all')}
+          onClick={() => handleTabChange('all')}
           className={`min-h-[44px] px-3.5 border-b-2 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
             feedTab === 'all'
               ? 'border-amber-600 text-amber-700'
@@ -469,7 +579,7 @@ export const VideosView: React.FC<VideosViewProps> = ({
 
         <button
           type="button"
-          onClick={() => setFeedTab('latest')}
+          onClick={() => handleTabChange('latest')}
           className={`min-h-[44px] px-3.5 border-b-2 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
             feedTab === 'latest'
               ? 'border-amber-600 text-amber-700'
@@ -482,7 +592,7 @@ export const VideosView: React.FC<VideosViewProps> = ({
 
         <button
           type="button"
-          onClick={() => setFeedTab('trending')}
+          onClick={() => handleTabChange('trending')}
           className={`min-h-[44px] px-3.5 border-b-2 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
             feedTab === 'trending'
               ? 'border-amber-600 text-amber-700'
@@ -496,7 +606,7 @@ export const VideosView: React.FC<VideosViewProps> = ({
         {currentUser && (
           <button
             type="button"
-            onClick={() => setFeedTab('my_uploads')}
+            onClick={() => handleTabChange('my_uploads')}
             className={`min-h-[44px] px-3.5 border-b-2 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
               feedTab === 'my_uploads'
                 ? 'border-amber-600 text-amber-700'
@@ -505,19 +615,20 @@ export const VideosView: React.FC<VideosViewProps> = ({
           >
             <FolderOpen className="w-3.5 h-3.5" />
             <span className="tabular-nums">
-              My Uploads ({myVideos.length}/{MEDIA_LIMITS.maxVideosPerUser})
+              My Uploads ({myVideos.length}
+              {hasMoreMy ? '+' : ''})
             </span>
           </button>
         )}
       </div>
 
-      {/* Horizontal 13-Category Filter Bar */}
+      {/* Horizontal Category Filter Bar */}
       <div
         className="flex items-center gap-2 overflow-x-auto pb-1"
         role="tablist"
         aria-label="Video categories"
       >
-        {VIDEO_DISCOVERY_CATEGORIES.map((cat) => {
+        {discoveryCategories.map((cat) => {
           const active = categoryFilter === cat.id;
           return (
             <button
@@ -538,7 +649,7 @@ export const VideosView: React.FC<VideosViewProps> = ({
         })}
       </div>
 
-      {/* Search, District, Sort & Source Filter Bar */}
+      {/* Search, District & Sort Bar */}
       <div className="bg-white p-3 rounded-2xl border border-stone-200/80 shadow-xs space-y-2.5 lg:space-y-0 lg:flex lg:items-center lg:gap-2.5">
         <div className="relative flex-1 min-w-0">
           <Search className="w-4 h-4 text-stone-400 absolute left-3 top-3" />
@@ -546,7 +657,7 @@ export const VideosView: React.FC<VideosViewProps> = ({
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search by video title, artist, team, or creator..."
+            placeholder="Search by title, creator, description, district, or YouTube ID..."
             className="w-full min-h-[42px] pl-9 pr-8 py-2 text-xs border border-stone-200 rounded-xl outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-400"
           />
           {search && (
@@ -576,56 +687,19 @@ export const VideosView: React.FC<VideosViewProps> = ({
             ))}
           </select>
 
-          {feedTab === 'all' && (
-            <select
-              value={sortOption}
-              onChange={(e) => setSortOption(e.target.value as SortOption)}
-              aria-label="Sort videos"
-              className="min-h-[42px] flex-1 sm:flex-none text-xs px-3 py-2 border border-stone-200 rounded-xl bg-white outline-none focus:border-amber-400"
-            >
-              <option value="latest">Latest</option>
-              <option value="most_viewed">Most Viewed</option>
-              <option value="most_liked">Most Liked</option>
-            </select>
-          )}
-
-          <div className="flex items-center gap-1 shrink-0">
-            <button
-              type="button"
-              onClick={() => setSourceFilter('all')}
-              className={`min-h-[40px] px-3 rounded-xl text-xs font-bold transition-colors whitespace-nowrap ${
-                sourceFilter === 'all'
-                  ? 'bg-amber-600 text-white'
-                  : 'bg-stone-100 text-stone-700 hover:bg-stone-200'
-              }`}
-            >
-              All
-            </button>
-            <button
-              type="button"
-              onClick={() => setSourceFilter('youtube')}
-              className={`min-h-[40px] px-3 rounded-xl text-xs font-bold inline-flex items-center gap-1 transition-colors whitespace-nowrap ${
-                sourceFilter === 'youtube'
-                  ? 'bg-red-600 text-white'
-                  : 'bg-stone-100 text-stone-700 hover:bg-stone-200'
-              }`}
-            >
-              <Youtube className="w-3.5 h-3.5" />
-              <span>YouTube</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setSourceFilter('original')}
-              className={`min-h-[40px] px-3 rounded-xl text-xs font-bold inline-flex items-center gap-1 transition-colors whitespace-nowrap ${
-                sourceFilter === 'original'
-                  ? 'bg-emerald-700 text-white'
-                  : 'bg-stone-100 text-stone-700 hover:bg-stone-200'
-              }`}
-            >
-              <ShieldCheck className="w-3.5 h-3.5" />
-              <span>MP4</span>
-            </button>
-          </div>
+          <select
+            value={sortOption}
+            onChange={(e) => setSortOption(e.target.value as VideoSortOrder)}
+            aria-label="Sort videos"
+            className="min-h-[42px] flex-1 sm:flex-none text-xs px-3 py-2 border border-stone-200 rounded-xl bg-white outline-none focus:border-amber-400"
+          >
+            <option value="latest">Newest First</option>
+            <option value="oldest">Oldest First</option>
+            <option value="trending">Trending</option>
+            <option value="most_viewed">Most Viewed</option>
+            <option value="most_liked">Most Liked</option>
+            <option value="title_asc">Title (A–Z)</option>
+          </select>
         </div>
       </div>
 
@@ -634,18 +708,19 @@ export const VideosView: React.FC<VideosViewProps> = ({
         <p className="text-[11px] text-stone-500 flex items-center gap-1.5 px-1">
           <Info className="w-3.5 h-3.5 text-amber-600 shrink-0" />
           <span>
-            Showing up to 36 approved public videos. Add the composite index (visibility, status, createdAt) in Firebase Console to enable full Load More pagination.
+            Scrolling uses index-free pagination so all approved videos remain accessible. Add composite indexes in Firebase Console for server-side sorting across large libraries.
           </span>
         </p>
       )}
 
       {/* Results count & Clear Filters */}
-      {!loadingFeed && (hasActiveFilters || feedTab === 'trending') && (
+      {!loadingFeed && (hasActiveFilters || feedTab === 'trending' || activeList.length > 0) && (
         <div className="flex items-center justify-between gap-2 text-xs text-stone-500 px-1">
           <span className="tabular-nums">
             Showing <strong className="text-stone-800">{filteredAndSortedVideos.length}</strong>{' '}
             {filteredAndSortedVideos.length === 1 ? 'video' : 'videos'}
-            {feedTab === 'trending' ? ' ranked by views & likes' : ''}
+            {canLoadMoreActiveTab ? ' loaded (scroll for more)' : ''}
+            {feedTab === 'trending' ? ' · ranked by views & likes' : ''}
           </span>
           {hasActiveFilters && (
             <button
@@ -687,11 +762,20 @@ export const VideosView: React.FC<VideosViewProps> = ({
                 currentUser &&
                   (video.ownerId === currentUser.uid || video.creatorId === currentUser.uid)
               );
+              const canManage = isOwner || isAdmin;
               return (
                 <VideoCard
                   key={video.id}
                   video={video}
-                  onPlay={onPlayVideo}
+                  isInlinePlaying={activeInlineVideoId === video.id}
+                  onToggleInlinePlay={(target) =>
+                    setActiveInlineVideoId(target ? target.id : null)
+                  }
+                  onGenuineView={currentUser ? handleInlineGenuineView : undefined}
+                  onPlay={(v) => {
+                    setActiveInlineVideoId(null);
+                    onPlayVideo(v);
+                  }}
                   onOpenCreator={onOpenCreator}
                   liked={likedIds.has(video.id)}
                   onLike={handleLike}
@@ -699,27 +783,27 @@ export const VideosView: React.FC<VideosViewProps> = ({
                   onReport={
                     currentUser ? (v) => setReportingVideo(v) : () => onOpenAuth?.('signin')
                   }
-                  onEdit={isOwner ? handleEdit : undefined}
-                  onDelete={isOwner ? (v) => setDeletingVideo(v) : undefined}
-                  showStatusBadges={feedTab === 'my_uploads' || isOwner}
+                  onEdit={canManage ? handleEdit : undefined}
+                  onDelete={canManage ? (v) => setDeletingVideo(v) : undefined}
+                  showStatusBadges={feedTab === 'my_uploads' || isOwner || isAdmin}
                 />
               );
             })}
           </div>
 
-          {/* Firestore Cursor Pagination */}
-          {feedTab !== 'my_uploads' && hasMorePublic && (
-            <div className="pt-4 flex justify-center">
+          {/* Infinite Scroll Sentinel + Manual Load More Fallback */}
+          {canLoadMoreActiveTab && (
+            <div ref={sentinelRef} className="pt-4 flex justify-center">
               <Button
                 variant="outline"
-                onClick={handleLoadMore}
+                onClick={() => void handleLoadMore()}
                 disabled={loadingMore}
                 className="min-h-[44px] px-6 flex items-center gap-2 font-semibold"
               >
                 {loadingMore ? (
                   <>
                     <RefreshCw className="w-4 h-4 animate-spin" />
-                    <span>Loading more...</span>
+                    <span>Loading more videos...</span>
                   </>
                 ) : (
                   <>
@@ -730,6 +814,12 @@ export const VideosView: React.FC<VideosViewProps> = ({
               </Button>
             </div>
           )}
+
+          {!canLoadMoreActiveTab && activeList.length > PUBLIC_PAGE_SIZE && (
+            <p className="text-center text-[11px] text-stone-400 pt-3 tabular-nums">
+              All {activeList.length} videos loaded.
+            </p>
+          )}
         </>
       ) : (
         <div className="bg-white rounded-3xl border border-dashed border-stone-300 p-10 text-center space-y-3">
@@ -738,14 +828,14 @@ export const VideosView: React.FC<VideosViewProps> = ({
             {hasActiveFilters
               ? 'No videos match your current filters'
               : feedTab === 'my_uploads'
-              ? 'You have not uploaded any videos yet'
+              ? 'You have not added any YouTube videos yet'
               : 'No approved public videos yet'}
           </h3>
           <p className="text-xs text-stone-500 max-w-sm mx-auto">
             {hasActiveFilters
-              ? 'Try clearing your search term, category, district, or source filter to see more COATC videos.'
+              ? 'Try clearing your search term, category, or district filter to see more COATC videos.'
               : feedTab === 'my_uploads'
-              ? 'Share 1–10 YouTube video links or an MP4 URL to start building your COATC video library.'
+              ? 'Add YouTube video links individually or in bulk to build your COATC video library.'
               : 'Published videos appear here automatically once set to Public and approved by an administrator.'}
           </p>
           <div className="flex items-center justify-center gap-2 flex-wrap">
@@ -756,13 +846,13 @@ export const VideosView: React.FC<VideosViewProps> = ({
             )}
             <Button variant="primary" size="sm" onClick={handleOpenUpload}>
               <Plus className="w-3.5 h-3.5 mr-1" />
-              <span>{currentUser ? 'Upload Video' : 'Sign In to Upload'}</span>
+              <span>{currentUser ? 'Add YouTube Video' : 'Sign In to Add Video'}</span>
             </Button>
           </div>
         </div>
       )}
 
-      {/* Upload / Edit Modal (preserves 1–10 YouTube batch upload, Gallery MP4, Direct MP4 URL) */}
+      {/* Add / Edit YouTube Video Modal (unlimited links, Firestore only) */}
       <VideoUploadModal
         isOpen={isUploadOpen}
         onClose={() => {
@@ -770,11 +860,10 @@ export const VideosView: React.FC<VideosViewProps> = ({
           setEditingVideo(null);
         }}
         categories={categories}
-        storageStatus={storageStatus}
         editingVideo={editingVideo}
         onSaved={() => {
           void loadVideos();
-          if (!editingVideo && currentUser) {
+          if (!editingVideo && currentUser && !isAdmin) {
             setFeedTab('my_uploads');
           }
         }}
@@ -799,8 +888,7 @@ export const VideosView: React.FC<VideosViewProps> = ({
           <p className="text-stone-600 leading-relaxed">
             Are you sure you want to permanently delete{' '}
             <strong className="text-stone-900">"{deletingVideo?.title}"</strong>? This removes its
-            Firestore record
-            {deletingVideo?.storagePath ? ' and uploaded MP4 file from Storage' : ''}.
+            video record from Firestore.
           </p>
           <div className="flex justify-end gap-2">
             <Button

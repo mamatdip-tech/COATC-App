@@ -1,10 +1,9 @@
 export const MEDIA_LIMITS = {
   maxVideoSizeMB: 20,
-  maxVideoSizeBytes: 20 * 1024 * 1024, // 20 MB per video (Spark free-plan guard)
+  maxVideoSizeBytes: 20 * 1024 * 1024, // 20 MB per video (legacy MP4 guard)
   maxThumbnailSizeMB: 2,
   maxThumbnailSizeBytes: 2 * 1024 * 1024, // 2 MB per thumbnail
-  maxVideosPerUser: 10, // Prevent excessive storage / quota usage
-  maxYouTubeBatchSize: 10, // Up to 10 YouTube links in a single submission
+  firestoreWriteChunkSize: 25, // Chunk size for Firestore writes (well below 500-op batch cap)
   allowedVideoMimeTypes: ['video/mp4'] as const,
   allowedVideoExtensions: ['.mp4'] as const,
   allowedImageMimeTypes: ['image/jpeg', 'image/png', 'image/webp'] as const,
@@ -90,6 +89,170 @@ export function getCanonicalYouTubeUrl(videoId: string): string {
 
 export function getYouTubeThumbnailUrl(videoId: string): string {
   return `https://img.youtube.com/vi/${videoId}/hqdefault.jpg`;
+}
+
+export function getYouTubeEmbedUrl(
+  videoId: string,
+  options?: { autoplay?: boolean; origin?: string }
+): string {
+  const params = new URLSearchParams({
+    rel: '0',
+    playsinline: '1',
+    controls: '1',
+    modestbranding: '1',
+  });
+  if (options?.autoplay) {
+    params.set('autoplay', '1');
+  }
+  if (options?.origin) {
+    params.set('origin', options.origin);
+  }
+  return `https://www.youtube.com/embed/${videoId}?${params.toString()}`;
+}
+
+export interface ParsedBulkYouTubeItem {
+  lineNumber: number;
+  rawLine: string;
+  url: string;
+  youtubeVideoId: string;
+  customTitle: string;
+}
+
+export interface ParsedBulkYouTubeResult {
+  valid: ParsedBulkYouTubeItem[];
+  invalid: { lineNumber: number; rawLine: string; reason: string }[];
+  duplicates: { lineNumber: number; rawLine: string; youtubeVideoId: string }[];
+}
+
+/**
+ * Parses an arbitrarily large block of pasted YouTube links.
+ * Supports one link per line, `URL | Custom Title` format, or multiple
+ * whitespace/comma-separated links on the same line.
+ */
+export function parseBulkYouTubeInput(rawText: string): ParsedBulkYouTubeResult {
+  const valid: ParsedBulkYouTubeItem[] = [];
+  const invalid: { lineNumber: number; rawLine: string; reason: string }[] = [];
+  const duplicates: { lineNumber: number; rawLine: string; youtubeVideoId: string }[] = [];
+  const seenIds = new Set<string>();
+
+  const lines = rawText.split(/\r?\n/);
+  lines.forEach((rawLine, index) => {
+    const lineNumber = index + 1;
+    const trimmed = rawLine.trim();
+    if (!trimmed) return;
+
+    // Support `URL | Optional Title` or `URL\tOptional Title`
+    if (trimmed.includes('|') || trimmed.includes('\t')) {
+      const sep = trimmed.includes('|') ? '|' : '\t';
+      const [urlPart, ...titleParts] = trimmed.split(sep);
+      const urlCandidate = (urlPart || '').trim();
+      const customTitle = titleParts.join(sep).trim().slice(0, MEDIA_LIMITS.maxTitleLength);
+      const ytId = parseYouTubeVideoId(urlCandidate);
+      if (!ytId) {
+        invalid.push({
+          lineNumber,
+          rawLine: trimmed,
+          reason: 'Invalid YouTube URL. Use youtube.com/watch, youtu.be, or YouTube Shorts.',
+        });
+        return;
+      }
+      if (seenIds.has(ytId)) {
+        duplicates.push({ lineNumber, rawLine: trimmed, youtubeVideoId: ytId });
+        return;
+      }
+      seenIds.add(ytId);
+      valid.push({
+        lineNumber,
+        rawLine: trimmed,
+        url: getCanonicalYouTubeUrl(ytId),
+        youtubeVideoId: ytId,
+        customTitle,
+      });
+      return;
+    }
+
+    // Otherwise split by whitespace or commas so users can paste lists cleanly
+    const tokens = trimmed.split(/[\s,;]+/).filter(Boolean);
+    tokens.forEach((token) => {
+      const ytId = parseYouTubeVideoId(token);
+      if (!ytId) {
+        invalid.push({
+          lineNumber,
+          rawLine: token,
+          reason: 'Invalid YouTube URL or ID.',
+        });
+        return;
+      }
+      if (seenIds.has(ytId)) {
+        duplicates.push({ lineNumber, rawLine: token, youtubeVideoId: ytId });
+        return;
+      }
+      seenIds.add(ytId);
+      valid.push({
+        lineNumber,
+        rawLine: token,
+        url: getCanonicalYouTubeUrl(ytId),
+        youtubeVideoId: ytId,
+        customTitle: '',
+      });
+    });
+  });
+
+  return { valid, invalid, duplicates };
+}
+
+export interface YouTubeOEmbedInfo {
+  title?: string;
+  authorName?: string;
+  thumbnailUrl?: string;
+  status: 'ok' | 'embed_disabled' | 'not_found' | 'unknown';
+}
+
+/**
+ * Checks YouTube's free, keyless public oEmbed endpoint to fetch video title
+ * and detect embedding restrictions or deleted/private videos.
+ * Never throws; returns `status: 'unknown'` on network/timeout errors.
+ */
+export async function fetchYouTubeOEmbedInfo(
+  videoId: string,
+  timeoutMs = 4500
+): Promise<YouTubeOEmbedInfo> {
+  const controller = new AbortController();
+  const timer = globalThis.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const targetUrl = getCanonicalYouTubeUrl(videoId);
+    const endpoint = `https://www.youtube.com/oembed?url=${encodeURIComponent(
+      targetUrl
+    )}&format=json`;
+    const response = await fetch(endpoint, { signal: controller.signal });
+    if (response.status === 401 || response.status === 403) {
+      return { status: 'embed_disabled' };
+    }
+    if (response.status === 404) {
+      return { status: 'not_found' };
+    }
+    if (!response.ok) {
+      return { status: 'unknown' };
+    }
+    const data = (await response.json()) as {
+      title?: unknown;
+      author_name?: unknown;
+      thumbnail_url?: unknown;
+    };
+    return {
+      status: 'ok',
+      title: typeof data.title === 'string' ? data.title.trim() : undefined,
+      authorName: typeof data.author_name === 'string' ? data.author_name.trim() : undefined,
+      thumbnailUrl:
+        typeof data.thumbnail_url === 'string' && isValidHttpsUrl(data.thumbnail_url)
+          ? data.thumbnail_url
+          : undefined,
+    };
+  } catch {
+    return { status: 'unknown' };
+  } finally {
+    globalThis.clearTimeout(timer);
+  }
 }
 
 export function validateVideoFile(file: File): string | null {
