@@ -92,7 +92,16 @@ const FIRESTORE_PROJECT_ID = firebaseConfig.projectId;
 const FIRESTORE_DATABASE_ID = firebaseConfig.firestoreDatabaseId;
 
 export const AdminView: React.FC = () => {
-  const { currentUser, userProfile, isAdmin, isSuperAdmin, adminCheckMessage, loading, recheckAdminAccess } = useAuth();
+  const {
+    currentUser,
+    userProfile,
+    isAdmin,
+    isSuperAdmin,
+    adminCheckMessage,
+    adminCheckDiagnostic,
+    loading,
+    recheckAdminAccess,
+  } = useAuth();
   const {
     monetizationConfig,
     updateMonetizationConfig,
@@ -732,6 +741,87 @@ export const AdminView: React.FC = () => {
                 </p>
               )}
             </div>
+
+            {adminCheckDiagnostic && (
+              <div className="p-4 rounded-2xl bg-stone-50 border border-stone-200 text-[11px] text-stone-700 space-y-2.5">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <span className="font-bold text-stone-900">Live Verification Diagnostics</span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void handleCopyText(JSON.stringify(adminCheckDiagnostic, null, 2), 'diag')
+                    }
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-stone-200 text-stone-700 font-semibold hover:bg-stone-100"
+                  >
+                    {uidCopied === 'diag' ? (
+                      <Check className="w-3 h-3 text-emerald-600" />
+                    ) : (
+                      <Copy className="w-3 h-3" />
+                    )}
+                    <span>{uidCopied === 'diag' ? 'Copied!' : 'Copy Diagnostics'}</span>
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 font-mono text-[10px] break-all">
+                  <div>
+                    <span className="text-stone-500">reason:</span>{' '}
+                    <span className="font-bold text-rose-700">{adminCheckDiagnostic.failureReason}</span>
+                  </div>
+                  <div>
+                    <span className="text-stone-500">readSource:</span> {adminCheckDiagnostic.readSource}
+                  </div>
+                  <div>
+                    <span className="text-stone-500">tokenEmail:</span>{' '}
+                    {adminCheckDiagnostic.tokenEmail || '(empty)'}
+                  </div>
+                  <div>
+                    <span className="text-stone-500">user.email:</span>{' '}
+                    {adminCheckDiagnostic.authUserEmail || '(empty)'}
+                  </div>
+                  <div>
+                    <span className="text-stone-500">provider:</span>{' '}
+                    {adminCheckDiagnostic.signInProvider || '(unknown)'}
+                  </div>
+                  <div>
+                    <span className="text-stone-500">tokenRefreshed:</span>{' '}
+                    {String(adminCheckDiagnostic.tokenRefreshed)}
+                  </div>
+                  <div className="sm:col-span-2">
+                    <span className="text-stone-500">path:</span>{' '}
+                    {adminCheckDiagnostic.fullResourcePath}
+                  </div>
+                  <div>
+                    <span className="text-stone-500">docExists:</span>{' '}
+                    {String(adminCheckDiagnostic.docExists)} (fromCache: {String(adminCheckDiagnostic.fromCache)})
+                  </div>
+                  <div>
+                    <span className="text-stone-500">fields:</span>{' '}
+                    {adminCheckDiagnostic.docFieldNames.length > 0
+                      ? adminCheckDiagnostic.docFieldNames.join(', ')
+                      : '(none)'}
+                  </div>
+                  <div>
+                    <span className="text-stone-500">role:</span>{' '}
+                    {adminCheckDiagnostic.roleValuePreview ?? '(n/a)'} ({adminCheckDiagnostic.roleType ?? 'n/a'})
+                  </div>
+                  <div>
+                    <span className="text-stone-500">status:</span>{' '}
+                    {adminCheckDiagnostic.statusValuePreview ?? '(n/a)'} ({adminCheckDiagnostic.statusType ?? 'n/a'})
+                  </div>
+                  {(adminCheckDiagnostic.rawErrorCode || adminCheckDiagnostic.rawErrorMessage) && (
+                    <div className="sm:col-span-2 text-rose-700">
+                      <span className="font-bold">error:</span> {adminCheckDiagnostic.rawErrorCode}{' '}
+                      {adminCheckDiagnostic.rawErrorMessage}
+                    </div>
+                  )}
+                  {adminCheckDiagnostic.restProbeStatus !== null && (
+                    <div className="sm:col-span-2 text-amber-900">
+                      <span className="font-bold">restProbe:</span> {adminCheckDiagnostic.restProbeStatus}{' '}
+                      {adminCheckDiagnostic.restProbeSummary}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
         ) : (
           <p className="text-center text-xs font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-2xl p-3">

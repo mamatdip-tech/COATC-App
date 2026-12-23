@@ -22,6 +22,7 @@ import {
 } from '../services/firebase';
 import { AdminRecord, UserProfile, UserRole } from '../types';
 import { getDistrictById, getTownsForDistrict } from '../config/districts';
+import firebaseConfig from '../../firebase-applet-config.json';
 
 export interface ProfileUpdateInput {
   displayName: string;
@@ -67,10 +68,43 @@ export type AdminCheckStatus =
   | 'permission_denied'
   | 'network_error';
 
+export interface AdminCheckDiagnostic {
+  checkedAt: string;
+  projectId: string;
+  databaseId: string;
+  firestorePath: string;
+  fullResourcePath: string;
+  uid: string;
+  uidMatchesRulePattern: boolean;
+  authUserEmail: string | null;
+  tokenEmail: string | null;
+  tokenEmailVerified: boolean | null;
+  signInProvider: string | null;
+  providerEmails: string[];
+  tokenRefreshed: boolean;
+  readSource: 'server' | 'cache_then_server' | 'cache_fallback' | 'none';
+  docExists: boolean | null;
+  fromCache: boolean | null;
+  docFieldNames: string[];
+  roleType: string | null;
+  roleValuePreview: string | null;
+  statusType: string | null;
+  statusValuePreview: string | null;
+  emailType: string | null;
+  emailMatchesOwner: boolean | null;
+  rawErrorCode: string | null;
+  rawErrorMessage: string | null;
+  restProbeStatus: number | null;
+  restProbeSummary: string | null;
+  failureReason: AdminCheckStatus;
+  failureMessage: string | null;
+}
+
 export interface AdminCheckResult {
   granted: boolean;
   status: AdminCheckStatus;
   message: string | null;
+  diagnostic: AdminCheckDiagnostic | null;
 }
 
 interface AuthContextType {
@@ -81,6 +115,7 @@ interface AuthContextType {
   adminRecord: AdminRecord | null;
   adminCheckStatus: AdminCheckStatus;
   adminCheckMessage: string | null;
+  adminCheckDiagnostic: AdminCheckDiagnostic | null;
   authReady: boolean;
   loading: boolean;
   authError: string | null;
@@ -205,6 +240,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [adminRecord, setAdminRecord] = useState<AdminRecord | null>(null);
   const [adminCheckStatus, setAdminCheckStatus] = useState<AdminCheckStatus>('idle');
   const [adminCheckMessage, setAdminCheckMessage] = useState<string | null>(null);
+  const [adminCheckDiagnostic, setAdminCheckDiagnostic] = useState<AdminCheckDiagnostic | null>(null);
   const [authReady, setAuthReady] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(true);
   const [authError, setAuthError] = useState<string | null>(null);
@@ -226,24 +262,114 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       adminRecord: AdminRecord | null;
       status: AdminCheckStatus;
       message: string | null;
+      diagnostic: AdminCheckDiagnostic;
     }> => {
       const OWNER_EMAIL = 'mamatdip@gmail.com';
       const uid = user.uid;
+      const projectId = firebaseConfig.projectId;
+      const databaseId = firebaseConfig.firestoreDatabaseId;
+      const firestorePath = `admins/${uid}`;
+      const fullResourcePath = `projects/${projectId}/databases/${databaseId}/documents/admins/${uid}`;
       const forceServer = options?.forceServer === true;
       let forceRefreshToken = options?.forceRefreshToken === true;
+      let freshIdToken = '';
 
-      // Ensure we read the signed ID token email claim used by Firestore Security Rules
+      const diagnostic: AdminCheckDiagnostic = {
+        checkedAt: new Date().toISOString(),
+        projectId,
+        databaseId,
+        firestorePath,
+        fullResourcePath,
+        uid,
+        uidMatchesRulePattern: /^[a-zA-Z0-9_-]{1,128}$/.test(uid),
+        authUserEmail: user.email || null,
+        tokenEmail: null,
+        tokenEmailVerified: null,
+        signInProvider: null,
+        providerEmails: (user.providerData || []).map((p) => `${p.providerId}:${p.email || '(empty)'}`),
+        tokenRefreshed: false,
+        readSource: 'none',
+        docExists: null,
+        fromCache: null,
+        docFieldNames: [],
+        roleType: null,
+        roleValuePreview: null,
+        statusType: null,
+        statusValuePreview: null,
+        emailType: null,
+        emailMatchesOwner: null,
+        rawErrorCode: null,
+        rawErrorMessage: null,
+        restProbeStatus: null,
+        restProbeSummary: null,
+        failureReason: 'idle',
+        failureMessage: null,
+      };
+
+      const logAndReturn = (result: {
+        isAdmin: boolean;
+        isSuperAdmin: boolean;
+        adminRecord: AdminRecord | null;
+        status: AdminCheckStatus;
+        message: string | null;
+      }) => {
+        diagnostic.failureReason = result.status;
+        diagnostic.failureMessage = result.message;
+        if (result.isAdmin) {
+          console.info('[COATC Admin Verification] GRANTED', {
+            uid: diagnostic.uid,
+            tokenEmail: diagnostic.tokenEmail,
+            firestorePath: diagnostic.fullResourcePath,
+            role: result.adminRecord?.role,
+            isSuperAdmin: result.isSuperAdmin,
+          });
+        } else {
+          console.group('[COATC Admin Verification Trace — DENIED]');
+          console.warn('Failure Reason:', diagnostic.failureReason);
+          console.warn('Message:', diagnostic.failureMessage);
+          console.log('Firebase Auth UID:', diagnostic.uid, '| validIdPattern:', diagnostic.uidMatchesRulePattern);
+          console.log('user.email:', diagnostic.authUserEmail, '| token.claims.email:', diagnostic.tokenEmail, '| emailVerified:', diagnostic.tokenEmailVerified);
+          console.log('signInProvider:', diagnostic.signInProvider, '| providerData:', diagnostic.providerEmails);
+          console.log('tokenRefreshed:', diagnostic.tokenRefreshed, '| readSource:', diagnostic.readSource);
+          console.log('Exact Firestore Path:', diagnostic.fullResourcePath);
+          console.log('docExists:', diagnostic.docExists, '| fromCache:', diagnostic.fromCache, '| fields:', diagnostic.docFieldNames);
+          console.log('role:', diagnostic.roleType, JSON.stringify(diagnostic.roleValuePreview), '| status:', diagnostic.statusType, JSON.stringify(diagnostic.statusValuePreview));
+          console.log('emailType:', diagnostic.emailType, '| emailMatchesOwner:', diagnostic.emailMatchesOwner);
+          if (diagnostic.rawErrorCode || diagnostic.rawErrorMessage) {
+            console.error('Firestore Error:', diagnostic.rawErrorCode, diagnostic.rawErrorMessage);
+          }
+          if (diagnostic.restProbeStatus !== null) {
+            console.log('REST Cross-Check:', diagnostic.restProbeStatus, diagnostic.restProbeSummary);
+          }
+          console.groupEnd();
+        }
+        return { ...result, diagnostic };
+      };
+
+      // Step 1: Read signed ID token email claim used by Firestore Security Rules
       let tokenEmail = '';
       try {
         let tokenResult = await user.getIdTokenResult(forceRefreshToken);
+        diagnostic.tokenRefreshed = forceRefreshToken;
         tokenEmail = typeof tokenResult.claims.email === 'string' ? tokenResult.claims.email.trim().toLowerCase() : '';
+        diagnostic.tokenEmail = tokenEmail || null;
+        diagnostic.tokenEmailVerified =
+          typeof tokenResult.claims.email_verified === 'boolean' ? tokenResult.claims.email_verified : null;
+        diagnostic.signInProvider = tokenResult.signInProvider || null;
+        freshIdToken = tokenResult.token;
         if (!tokenEmail && !forceRefreshToken) {
           forceRefreshToken = true;
           tokenResult = await user.getIdTokenResult(true);
+          diagnostic.tokenRefreshed = true;
           tokenEmail = typeof tokenResult.claims.email === 'string' ? tokenResult.claims.email.trim().toLowerCase() : '';
+          diagnostic.tokenEmail = tokenEmail || null;
+          diagnostic.tokenEmailVerified =
+            typeof tokenResult.claims.email_verified === 'boolean' ? tokenResult.claims.email_verified : null;
+          diagnostic.signInProvider = tokenResult.signInProvider || null;
+          freshIdToken = tokenResult.token;
         }
       } catch (tokenErr) {
-        console.warn('Could not read Firebase ID token claims during admin check:', tokenErr);
+        console.warn('[COATC Admin Verification] Could not read Firebase ID token claims:', tokenErr);
       }
 
       const fallbackUserEmail = (
@@ -257,10 +383,44 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const effectiveAuthEmail = tokenEmail || fallbackUserEmail;
 
       const adminDocRef = doc(db, 'admins', uid);
+
+      // Step 2: Read-only REST cross-check helper (runs only on explicit server re-check errors)
+      const runReadOnlyRestProbe = async () => {
+        if (!freshIdToken) return;
+        try {
+          const url = `https://firestore.googleapis.com/v1/${fullResourcePath}?key=${encodeURIComponent(firebaseConfig.apiKey)}`;
+          const res = await fetch(url, {
+            method: 'GET',
+            headers: { Authorization: `Bearer ${freshIdToken}` },
+          });
+          diagnostic.restProbeStatus = res.status;
+          const text = await res.text();
+          try {
+            const parsed = JSON.parse(text) as {
+              error?: { status?: string; message?: string };
+              fields?: Record<string, Record<string, unknown>>;
+            };
+            if (parsed.error) {
+              diagnostic.restProbeSummary = `${parsed.error.status || 'ERROR'}: ${parsed.error.message || ''}`.trim();
+            } else if (parsed.fields) {
+              diagnostic.restProbeSummary = `200 OK (fields: ${Object.keys(parsed.fields).join(', ')})`;
+            } else {
+              diagnostic.restProbeSummary = `${res.status} OK`;
+            }
+          } catch {
+            diagnostic.restProbeSummary = text.slice(0, 180);
+          }
+        } catch (probeErr) {
+          diagnostic.restProbeStatus = 0;
+          diagnostic.restProbeSummary = probeErr instanceof Error ? probeErr.message : String(probeErr);
+        }
+      };
+
       try {
         let adminSnap;
         if (forceServer) {
           try {
+            diagnostic.readSource = 'server';
             adminSnap = await getDocFromServer(adminDocRef);
           } catch (serverErr) {
             const code =
@@ -268,37 +428,75 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 ? String((serverErr as { code?: unknown }).code)
                 : '';
             if (code === 'unavailable' || code === 'failed-precondition') {
+              diagnostic.readSource = 'cache_fallback';
               adminSnap = await getDoc(adminDocRef);
             } else {
               throw serverErr;
             }
           }
         } else {
+          diagnostic.readSource = 'cache_then_server';
           adminSnap = await getDoc(adminDocRef);
           // If the cached snapshot says missing, double-check live server once in case the doc was just created
           if (!adminSnap.exists()) {
             try {
               adminSnap = await getDocFromServer(adminDocRef);
+              diagnostic.readSource = 'server';
             } catch {
               // Keep initial snapshot if offline/server check fails
             }
           }
         }
 
+        diagnostic.docExists = adminSnap.exists();
+        diagnostic.fromCache = adminSnap.metadata.fromCache;
+
         if (!adminSnap.exists()) {
-          return {
+          if (forceServer) {
+            await runReadOnlyRestProbe();
+          }
+          return logAndReturn({
             isAdmin: false,
             isSuperAdmin: false,
             adminRecord: null,
             status: 'missing_doc',
-            message: `No document was found at admins/${uid} in this Firestore database. Verify the Document ID matches your exact Auth UID above.`,
-          };
+            message: `No document was found at ${fullResourcePath}. Confirm the Document ID matches your exact Auth UID (${uid}) with no extra spaces.`,
+          });
         }
 
         const raw = adminSnap.data() as Record<string, unknown>;
+        diagnostic.docFieldNames = Object.keys(raw).sort();
+        diagnostic.roleType = raw.role === null ? 'null' : typeof raw.role;
+        diagnostic.roleValuePreview =
+          typeof raw.role === 'string'
+            ? raw.role.slice(0, 60)
+            : raw.role === undefined
+            ? '(missing)'
+            : String(raw.role).slice(0, 60);
+        diagnostic.statusType = raw.status === null ? 'null' : typeof raw.status;
+        diagnostic.statusValuePreview =
+          typeof raw.status === 'string'
+            ? raw.status.slice(0, 60)
+            : raw.status === undefined
+            ? '(missing)'
+            : String(raw.status).slice(0, 60);
+        diagnostic.emailType = raw.email === null ? 'null' : typeof raw.email;
+
         const rawRoleStr = typeof raw.role === 'string' ? raw.role : '';
         const rawStatusStr = typeof raw.status === 'string' ? raw.status : undefined;
         const normalizedRole = rawRoleStr.trim().toLowerCase();
+
+        // Catch non-string status (e.g. boolean true) which rules reject
+        if (raw.status !== undefined && typeof raw.status !== 'string') {
+          return logAndReturn({
+            isAdmin: false,
+            isSuperAdmin: false,
+            adminRecord: null,
+            status: 'revoked',
+            message: `Your ${firestorePath} document has "status" stored as type "${diagnostic.statusType}" instead of string "active". Change it to a string field set to "active" in Firestore Console.`,
+          });
+        }
+
         const normalizedStatus =
           rawStatusStr === undefined ? 'active' : rawStatusStr.trim().toLowerCase();
 
@@ -307,24 +505,24 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           (rawRoleStr && rawRoleStr !== rawRoleStr.trim()) ||
           (rawStatusStr && rawStatusStr !== rawStatusStr.trim())
         ) {
-          return {
+          return logAndReturn({
             isAdmin: false,
             isSuperAdmin: false,
             adminRecord: null,
             status: 'whitespace_mismatch',
             message:
               'Your admins document contains extra spaces in the "role" or "status" field. Edit the document in Firestore Console and remove any leading/trailing spaces.',
-          };
+          });
         }
 
         if (normalizedRole !== 'super_admin' && normalizedRole !== 'admin') {
-          return {
+          return logAndReturn({
             isAdmin: false,
             isSuperAdmin: false,
             adminRecord: null,
             status: 'invalid_role',
-            message: `Your admins/${uid} document exists, but its "role" field must be "super_admin" or "admin" (string).`,
-          };
+            message: `Your ${firestorePath} document exists, but its "role" field is ${diagnostic.roleValuePreview} (${diagnostic.roleType}). It must be string "super_admin" or "admin".`,
+          });
         }
 
         const role = normalizedRole as 'super_admin' | 'admin';
@@ -332,6 +530,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
         const rawEmailStr = typeof raw.email === 'string' ? raw.email : '';
         const docEmail = rawEmailStr.trim().toLowerCase();
+        diagnostic.emailMatchesOwner =
+          raw.email === undefined || raw.email === ''
+            ? true
+            : typeof raw.email === 'string' && docEmail === OWNER_EMAIL;
 
         const record: AdminRecord = {
           uid: typeof raw.uid === 'string' && raw.uid ? raw.uid : uid,
@@ -345,84 +547,107 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         };
 
         if (status !== 'active') {
-          return {
+          return logAndReturn({
             isAdmin: false,
             isSuperAdmin: false,
             adminRecord: record,
             status: 'revoked',
-            message: `Your admins/${uid} document exists, but its "status" is "${rawStatusStr || 'revoked'}" instead of "active".`,
-          };
+            message: `Your ${firestorePath} document exists, but its "status" is "${rawStatusStr || 'revoked'}" instead of "active".`,
+          });
         }
 
         if (role === 'super_admin') {
+          if (raw.email !== undefined && raw.email !== null && typeof raw.email !== 'string') {
+            return logAndReturn({
+              isAdmin: false,
+              isSuperAdmin: false,
+              adminRecord: record,
+              status: 'owner_email_mismatch',
+              message: `Your ${firestorePath} document has "email" stored as type "${diagnostic.emailType}". Remove it or change it to string "${OWNER_EMAIL}".`,
+            });
+          }
+          if (raw.email === null) {
+            return logAndReturn({
+              isAdmin: false,
+              isSuperAdmin: false,
+              adminRecord: record,
+              status: 'owner_email_mismatch',
+              message: `Your ${firestorePath} document has "email" set to null, which Firestore rules reject. Delete the email field or set it to string "${OWNER_EMAIL}".`,
+            });
+          }
           if (rawEmailStr && rawEmailStr !== rawEmailStr.trim()) {
-            return {
+            return logAndReturn({
               isAdmin: false,
               isSuperAdmin: false,
               adminRecord: record,
               status: 'whitespace_mismatch',
               message:
-                'Your admins document contains extra spaces in the "email" field. Remove leading/trailing spaces or leave the email field matching mamatdip@gmail.com.',
-            };
+                'Your admins document contains extra spaces in the "email" field. Remove leading/trailing spaces or delete the optional email field.',
+            });
           }
           if (effectiveAuthEmail !== OWNER_EMAIL) {
-            return {
+            return logAndReturn({
               isAdmin: false,
               isSuperAdmin: false,
               adminRecord: record,
               status: 'owner_email_mismatch',
               message: `Super Admin access requires signing in with the designated owner account (${OWNER_EMAIL}). Current account: ${effectiveAuthEmail || 'unknown'}.`,
-            };
+            });
           }
           if (docEmail && docEmail !== OWNER_EMAIL) {
-            return {
+            return logAndReturn({
               isAdmin: false,
               isSuperAdmin: false,
               adminRecord: record,
               status: 'owner_email_mismatch',
-              message: `Your admins/${uid} document has email "${rawEmailStr}", which does not match the owner account (${OWNER_EMAIL}).`,
-            };
+              message: `Your ${firestorePath} document has email "${rawEmailStr}", which does not match the owner account (${OWNER_EMAIL}).`,
+            });
           }
-          return {
+          return logAndReturn({
             isAdmin: true,
             isSuperAdmin: true,
             adminRecord: record,
             status: 'granted',
             message: null,
-          };
+          });
         }
 
-        return {
+        return logAndReturn({
           isAdmin: true,
           isSuperAdmin: false,
           adminRecord: record,
           status: 'granted',
           message: null,
-        };
+        });
       } catch (err) {
         const code =
           typeof err === 'object' && err !== null && 'code' in err
             ? String((err as { code?: unknown }).code)
-            : '';
-        console.error('Admin verification error for', `admins/${uid}:`, err);
+            : 'unknown';
+        const rawMessage = err instanceof Error ? err.message : String(err);
+        diagnostic.rawErrorCode = code;
+        diagnostic.rawErrorMessage = rawMessage;
+
+        if (forceServer) {
+          await runReadOnlyRestProbe();
+        }
+
         if (code === 'permission-denied') {
-          return {
+          return logAndReturn({
             isAdmin: false,
             isSuperAdmin: false,
             adminRecord: null,
             status: 'permission_denied',
-            message:
-              'Firestore denied reading your admins document. Please sign out and sign back in to refresh your session token, then click Re-check Admin Access.',
-          };
+            message: `Firestore denied reading ${firestorePath} (${rawMessage}). Sign out and sign back in to refresh your session token, then click Re-check Admin Access.`,
+          });
         }
-        return {
+        return logAndReturn({
           isAdmin: false,
           isSuperAdmin: false,
           adminRecord: null,
           status: 'network_error',
-          message:
-            'Could not verify admin access with Firestore right now. Check your internet connection and click Re-check Admin Access.',
-        };
+          message: `Firestore read error (${code}): ${rawMessage}`,
+        });
       }
     },
     []
@@ -490,6 +715,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setAdminRecord(null);
         setAdminCheckStatus('signed_out');
         setAdminCheckMessage(null);
+        setAdminCheckDiagnostic(null);
         setAuthReady(true);
         setLoading(false);
         return;
@@ -512,12 +738,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           setAdminRecord(adminRes.value.adminRecord);
           setAdminCheckStatus(adminRes.value.status);
           setAdminCheckMessage(adminRes.value.message);
+          setAdminCheckDiagnostic(adminRes.value.diagnostic);
         } else {
           setIsAdmin(false);
           setIsSuperAdmin(false);
           setAdminRecord(null);
           setAdminCheckStatus('network_error');
           setAdminCheckMessage('Could not verify admin access with Firestore right now.');
+          setAdminCheckDiagnostic(null);
         }
 
         if (profileRes.status === 'fulfilled') {
@@ -664,6 +892,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setAdminRecord(adminGrant.adminRecord);
       setAdminCheckStatus(adminGrant.status);
       setAdminCheckMessage(adminGrant.message);
+      setAdminCheckDiagnostic(adminGrant.diagnostic);
     } catch (err) {
       const friendly = getFriendlyAuthError(err);
       setAuthError(friendly);
@@ -690,6 +919,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setAdminRecord(adminGrant.adminRecord);
       setAdminCheckStatus(adminGrant.status);
       setAdminCheckMessage(adminGrant.message);
+      setAdminCheckDiagnostic(adminGrant.diagnostic);
       return profile;
     } catch (err) {
       const friendly = getFriendlyAuthError(err);
@@ -911,6 +1141,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setAdminRecord(adminGrant.adminRecord);
     setAdminCheckStatus(adminGrant.status);
     setAdminCheckMessage(adminGrant.message);
+    setAdminCheckDiagnostic(adminGrant.diagnostic);
   };
 
   const recheckAdminAccess = useCallback(async (): Promise<AdminCheckResult> => {
@@ -921,10 +1152,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setAdminRecord(null);
       setAdminCheckStatus('signed_out');
       setAdminCheckMessage('Please sign in first to verify admin access.');
+      setAdminCheckDiagnostic(null);
       return {
         granted: false,
         status: 'signed_out',
         message: 'Please sign in first to verify admin access.',
+        diagnostic: null,
       };
     }
 
@@ -946,10 +1179,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setAdminRecord(adminGrant.adminRecord);
     setAdminCheckStatus(adminGrant.status);
     setAdminCheckMessage(adminGrant.message);
+    setAdminCheckDiagnostic(adminGrant.diagnostic);
     return {
       granted: adminGrant.isAdmin,
       status: adminGrant.status,
       message: adminGrant.message,
+      diagnostic: adminGrant.diagnostic,
     };
   }, [checkServerAdminGrant, currentUser]);
 
@@ -980,6 +1215,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setAdminRecord(null);
     setAdminCheckStatus('signed_out');
     setAdminCheckMessage(null);
+    setAdminCheckDiagnostic(null);
     setAuthError(null);
     try {
       localStorage.removeItem('coatc_user_profile');
@@ -998,6 +1234,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         adminRecord,
         adminCheckStatus,
         adminCheckMessage,
+        adminCheckDiagnostic,
         authReady,
         loading,
         authError,
