@@ -412,8 +412,14 @@ export async function addOrUpdateAdminModerator(params: {
   if (!cleanUid || !/^[a-zA-Z0-9_-]+$/.test(cleanUid)) {
     throw new Error('Please enter a valid Firebase Authentication UID.');
   }
+  if (cleanUid === params.actorUid) {
+    throw new Error('Super Admin cannot modify or revoke their own admin record here.');
+  }
   if (!params.isExisting && (!cleanEmail || !cleanEmail.includes('@'))) {
     throw new Error('Please enter a valid email address for this admin moderator.');
+  }
+  if (!params.isExisting && cleanEmail === 'mamatdip@gmail.com') {
+    throw new Error('The owner email is reserved for the Super Admin account.');
   }
 
   const ref = doc(db, 'admins', cleanUid);

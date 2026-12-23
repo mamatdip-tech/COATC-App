@@ -37,12 +37,36 @@
     },
     "AdminGrant": {
       "title": "AdminGrant",
-      "description": "Server-managed registry granting platform admin authorization by Firebase Auth UID. Client writes are forbidden.",
+      "description": "Trusted admin registry granting Super Admin (owner email only, Console/Admin SDK created) or regular Admin moderator access (Super Admin managed).",
       "type": "object",
       "properties": {
-        "grantedAt": { "type": "string", "description": "Server timestamp when admin access was granted" },
-        "note": { "type": "string", "maxLength": 200, "description": "Optional reason/audit note" }
-      }
+        "uid": { "type": "string", "maxLength": 128, "description": "Firebase Auth UID matching document ID" },
+        "email": { "type": "string", "format": "email", "maxLength": 200, "description": "Account email address" },
+        "displayName": { "type": "string", "maxLength": 120, "description": "Optional display name" },
+        "role": { "type": "string", "enum": ["super_admin", "admin"], "description": "Authorization tier" },
+        "status": { "type": "string", "enum": ["active", "revoked"], "description": "Grant status" },
+        "addedBy": { "type": "string", "maxLength": 128, "description": "UID of the Super Admin who granted moderator access" },
+        "createdAt": { "type": "string", "description": "Server timestamp when access was granted" },
+        "updatedAt": { "type": "string", "description": "Server timestamp when grant status was last changed" }
+      },
+      "required": ["uid", "email", "role", "status", "createdAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable administrative audit trail readable only by active admins; updates and deletes are denied.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "actorId": { "type": "string", "maxLength": 128 },
+        "actorEmail": { "type": "string", "maxLength": 200 },
+        "action": { "type": "string", "maxLength": 100 },
+        "targetType": { "type": "string", "enum": ["artist", "team", "creator", "video", "report", "admin"] },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "targetName": { "type": "string", "maxLength": 120 },
+        "details": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["id", "actorId", "action", "targetType", "targetId", "createdAt"]
     },
     "ArtistProfile": {
       "title": "ArtistProfile",
@@ -196,7 +220,11 @@
     },
     "/admins/{adminId}": {
       "schema": { "$ref": "#/entities/AdminGrant" },
-      "description": "Trusted server-managed admin allowlist; zero client writes."
+      "description": "Trusted admin allowlist; only owner Super Admin can manage regular admin moderators."
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable admin action audit trail; read/create by active admins only, updates and deletes forbidden."
     },
     "/artists/{artistId}": {
       "schema": { "$ref": "#/entities/ArtistProfile" },

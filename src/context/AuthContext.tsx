@@ -198,14 +198,21 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     async (
       uid: string
     ): Promise<{ isAdmin: boolean; isSuperAdmin: boolean; adminRecord: AdminRecord | null }> => {
+      const OWNER_EMAIL = 'mamatdip@gmail.com';
       try {
         const adminSnap = await getDoc(doc(db, 'admins', uid));
         if (!adminSnap.exists()) {
           return { isAdmin: false, isSuperAdmin: false, adminRecord: null };
         }
         const raw = adminSnap.data() as Record<string, unknown>;
-        const status = raw.status === 'revoked' ? 'revoked' : 'active';
-        const role = raw.role === 'super_admin' ? 'super_admin' : 'admin';
+        const status = raw.status === 'revoked' ? 'revoked' : raw.status === 'active' || raw.status === undefined ? 'active' : 'revoked';
+        const rawRole = raw.role;
+        if (rawRole !== 'super_admin' && rawRole !== 'admin') {
+          return { isAdmin: false, isSuperAdmin: false, adminRecord: null };
+        }
+        const role = rawRole;
+        const docEmail = typeof raw.email === 'string' ? raw.email.trim().toLowerCase() : '';
+        const authEmail = (auth.currentUser?.email || '').trim().toLowerCase();
         const record: AdminRecord = {
           uid: typeof raw.uid === 'string' && raw.uid ? raw.uid : uid,
           email: typeof raw.email === 'string' ? raw.email : '',
@@ -217,9 +224,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           updatedAt: raw.updatedAt ? toISOStringSafe(raw.updatedAt) : undefined,
         };
         const active = status === 'active';
+        const verifiedSuperAdmin =
+          active && role === 'super_admin' && authEmail === OWNER_EMAIL && docEmail === OWNER_EMAIL;
+        const verifiedRegularAdmin = active && role === 'admin';
         return {
-          isAdmin: active,
-          isSuperAdmin: active && role === 'super_admin',
+          isAdmin: verifiedSuperAdmin || verifiedRegularAdmin,
+          isSuperAdmin: verifiedSuperAdmin,
           adminRecord: record,
         };
       } catch {

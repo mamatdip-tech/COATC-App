@@ -1409,12 +1409,25 @@ export const AdminView: React.FC = () => {
         <div className="space-y-5">
           {/* Trusted Admin Registry */}
           <div className="bg-white p-5 rounded-3xl border border-stone-200 shadow-xs space-y-4">
-            <div>
-              <h3 className="font-bold text-sm text-stone-900">Trusted Admin Registry</h3>
-              <p className="text-xs text-stone-500">
-                Only active entries in Firestore <code className="bg-stone-100 px-1 rounded">admins</code> can access
-                this dashboard. Super Admin status can only be created via Firebase Console / Admin SDK.
-              </p>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h3 className="font-bold text-sm text-stone-900">Trusted Admin Registry</h3>
+                <p className="text-xs text-stone-500">
+                  Only the designated owner account can hold active Super Admin access. Only Super Admin can promote or
+                  revoke regular Admin moderators.
+                </p>
+              </div>
+              <div className="flex items-center gap-2 flex-wrap text-[11px] font-bold shrink-0">
+                <span className="px-2.5 py-1 rounded-full bg-stone-900 text-amber-400">
+                  Super Admins: {adminRegistry.filter((a) => a.role === 'super_admin' && a.status === 'active').length}
+                </span>
+                <span className="px-2.5 py-1 rounded-full bg-amber-100 text-amber-900">
+                  Admins: {adminRegistry.filter((a) => a.role === 'admin' && a.status === 'active').length}
+                </span>
+                <span className="px-2.5 py-1 rounded-full bg-rose-50 text-rose-700 border border-rose-200">
+                  Revoked: {adminRegistry.filter((a) => a.status === 'revoked').length}
+                </span>
+              </div>
             </div>
 
             <div className="space-y-2">
