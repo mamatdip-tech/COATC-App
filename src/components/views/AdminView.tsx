@@ -770,6 +770,14 @@ export const AdminView: React.FC = () => {
                     <span className="text-stone-500">readSource:</span> {adminCheckDiagnostic.readSource}
                   </div>
                   <div>
+                    <span className="text-stone-500">expectedEmail:</span>{' '}
+                    {adminCheckDiagnostic.expectedOwnerEmail}
+                  </div>
+                  <div>
+                    <span className="text-stone-500">doc.email:</span>{' '}
+                    {adminCheckDiagnostic.docEmailValue ?? '(n/a)'} ({adminCheckDiagnostic.emailType ?? 'n/a'})
+                  </div>
+                  <div>
                     <span className="text-stone-500">tokenEmail:</span>{' '}
                     {adminCheckDiagnostic.tokenEmail || '(empty)'}
                   </div>
@@ -777,6 +785,11 @@ export const AdminView: React.FC = () => {
                     <span className="text-stone-500">user.email:</span>{' '}
                     {adminCheckDiagnostic.authUserEmail || '(empty)'}
                   </div>
+                  {adminCheckDiagnostic.failedCheck && (
+                    <div className="sm:col-span-2 text-rose-700">
+                      <span className="font-bold">failedCheck:</span> {adminCheckDiagnostic.failedCheck}
+                    </div>
+                  )}
                   <div>
                     <span className="text-stone-500">provider:</span>{' '}
                     {adminCheckDiagnostic.signInProvider || '(unknown)'}

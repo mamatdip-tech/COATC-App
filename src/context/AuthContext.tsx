@@ -92,6 +92,9 @@ export interface AdminCheckDiagnostic {
   statusValuePreview: string | null;
   emailType: string | null;
   emailMatchesOwner: boolean | null;
+  expectedOwnerEmail: string;
+  docEmailValue: string | null;
+  failedCheck: string | null;
   rawErrorCode: string | null;
   rawErrorMessage: string | null;
   restProbeStatus: number | null;
@@ -298,6 +301,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         statusValuePreview: null,
         emailType: null,
         emailMatchesOwner: null,
+        expectedOwnerEmail: OWNER_EMAIL,
+        docEmailValue: null,
+        failedCheck: null,
         rawErrorCode: null,
         rawErrorMessage: null,
         restProbeStatus: null,
@@ -334,7 +340,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           console.log('Exact Firestore Path:', diagnostic.fullResourcePath);
           console.log('docExists:', diagnostic.docExists, '| fromCache:', diagnostic.fromCache, '| fields:', diagnostic.docFieldNames);
           console.log('role:', diagnostic.roleType, JSON.stringify(diagnostic.roleValuePreview), '| status:', diagnostic.statusType, JSON.stringify(diagnostic.statusValuePreview));
-          console.log('emailType:', diagnostic.emailType, '| emailMatchesOwner:', diagnostic.emailMatchesOwner);
+          console.log('expectedOwnerEmail:', diagnostic.expectedOwnerEmail, '| doc.email:', diagnostic.docEmailValue, '| emailType:', diagnostic.emailType, '| emailMatchesOwner:', diagnostic.emailMatchesOwner);
+          if (diagnostic.failedCheck) {
+            console.warn('Exact Failing Check:', diagnostic.failedCheck);
+          }
           if (diagnostic.rawErrorCode || diagnostic.rawErrorMessage) {
             console.error('Firestore Error:', diagnostic.rawErrorCode, diagnostic.rawErrorMessage);
           }
@@ -530,6 +539,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
         const rawEmailStr = typeof raw.email === 'string' ? raw.email : '';
         const docEmail = rawEmailStr.trim().toLowerCase();
+        diagnostic.docEmailValue =
+          raw.email === undefined
+            ? '(missing)'
+            : raw.email === null
+            ? 'null'
+            : typeof raw.email === 'string'
+            ? raw.email || '(empty)'
+            : String(raw.email).slice(0, 120);
         diagnostic.emailMatchesOwner =
           raw.email === undefined || raw.email === ''
             ? true
@@ -558,6 +575,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
         if (role === 'super_admin') {
           if (raw.email !== undefined && raw.email !== null && typeof raw.email !== 'string') {
+            diagnostic.failedCheck = 'AuthContext.tsx:raw.email non-string type';
             return logAndReturn({
               isAdmin: false,
               isSuperAdmin: false,
@@ -567,6 +585,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             });
           }
           if (raw.email === null) {
+            diagnostic.failedCheck = 'AuthContext.tsx:raw.email === null';
             return logAndReturn({
               isAdmin: false,
               isSuperAdmin: false,
@@ -576,6 +595,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             });
           }
           if (rawEmailStr && rawEmailStr !== rawEmailStr.trim()) {
+            diagnostic.failedCheck = 'AuthContext.tsx:raw.email leading/trailing whitespace';
             return logAndReturn({
               isAdmin: false,
               isSuperAdmin: false,
@@ -586,6 +606,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             });
           }
           if (effectiveAuthEmail !== OWNER_EMAIL) {
+            diagnostic.failedCheck = 'AuthContext.tsx:effectiveAuthEmail !== OWNER_EMAIL';
             return logAndReturn({
               isAdmin: false,
               isSuperAdmin: false,
@@ -595,6 +616,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             });
           }
           if (docEmail && docEmail !== OWNER_EMAIL) {
+            diagnostic.failedCheck = 'AuthContext.tsx:docEmail !== OWNER_EMAIL';
             return logAndReturn({
               isAdmin: false,
               isSuperAdmin: false,
