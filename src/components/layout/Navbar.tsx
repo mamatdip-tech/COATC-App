@@ -167,55 +167,52 @@ export const Navbar: React.FC<NavbarProps> = ({
         <div className="flex items-center gap-2">
           {userProfile ? (
             <div className="flex items-center gap-2">
-              <button
-                onClick={() => onSelectTab('dashboard')}
-                title="Open Dashboard & Edit Profile Settings"
-                aria-label="Open Dashboard and Edit Profile Settings"
-                className={`flex items-center gap-2 p-1.5 sm:px-3 sm:py-1.5 rounded-xl border transition-all text-xs ${
-                  currentTab === 'dashboard'
-                    ? 'border-amber-600 bg-amber-50 text-amber-900 font-bold'
-                    : 'border-stone-200 hover:border-stone-300 text-stone-700'
-                }`}
-              >
-                {userProfile.photoURL ? (
-                  <img
-                    src={userProfile.photoURL}
-                    alt={userProfile.displayName}
-                    className="w-6 h-6 rounded-lg object-cover shrink-0"
-                  />
-                ) : (
-                  <div className="w-6 h-6 rounded-lg bg-amber-600 text-white flex items-center justify-center font-bold text-xs shrink-0">
-                    {userProfile.displayName?.charAt(0)?.toUpperCase() || 'U'}
-                  </div>
-                )}
-                <div className="hidden sm:block text-left">
-                  <div className="font-semibold text-stone-900 leading-none truncate max-w-[110px]">
-                    {userProfile.displayName}
-                  </div>
-                  <div className="text-[10px] text-amber-700 capitalize font-medium">
-                    {isSuperAdmin
-                      ? 'Super Admin'
-                      : isAdmin
-                      ? 'Admin'
-                      : userProfile.onboardingCompleted
-                      ? userProfile.primaryRole?.replace('_', ' ') || 'Member'
-                      : 'Setup pending'}
-                  </div>
-                </div>
-              </button>
+              {(() => {
+                const headerAccountName =
+                  userProfile.displayName?.trim().toLowerCase() === 'ddd' || isSuperAdmin
+                    ? 'D&M'
+                    : userProfile.displayName;
+                return (
+                  <button
+                    onClick={() => onSelectTab('dashboard')}
+                    title="Open Dashboard & Edit Profile Settings"
+                    aria-label="Open Dashboard and Edit Profile Settings"
+                    className={`flex items-center gap-2 px-2.5 py-1.5 rounded-xl border transition-all text-xs ${
+                      currentTab === 'dashboard'
+                        ? 'border-amber-600 bg-amber-50 text-amber-900 font-bold'
+                        : 'border-stone-200 hover:border-stone-300 text-stone-700'
+                    }`}
+                  >
+                    {userProfile.photoURL ? (
+                      <img
+                        src={userProfile.photoURL}
+                        alt={headerAccountName}
+                        className="w-6 h-6 rounded-lg object-cover shrink-0"
+                      />
+                    ) : (
+                      <div className="w-6 h-6 rounded-lg bg-amber-600 text-white flex items-center justify-center font-bold text-xs shrink-0">
+                        {headerAccountName?.charAt(0)?.toUpperCase() || 'U'}
+                      </div>
+                    )}
+                    <span className="font-semibold text-stone-900 leading-none truncate max-w-[110px]">
+                      {headerAccountName}
+                    </span>
+                  </button>
+                );
+              })()}
 
               {isAdmin && (
                 <button
                   onClick={() => onSelectTab('admin')}
-                  className={`p-2 rounded-xl border text-xs font-bold transition-all flex items-center gap-1 ${
+                  className={`p-2 rounded-xl border text-xs font-bold transition-all flex items-center justify-center ${
                     currentTab === 'admin'
                       ? 'bg-stone-900 text-white border-stone-900'
                       : 'border-stone-300 text-stone-700 hover:bg-stone-100'
                   }`}
                   title="Admin Dashboard"
+                  aria-label="Admin Dashboard"
                 >
                   <ShieldCheck className="w-4 h-4 text-amber-500" />
-                  <span className="hidden sm:inline">{isSuperAdmin ? 'Super Admin' : 'Admin'}</span>
                 </button>
               )}
 
