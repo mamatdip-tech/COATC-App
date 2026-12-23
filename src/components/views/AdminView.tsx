@@ -64,6 +64,7 @@ import {
 } from '../../services/adminService';
 import { formatUploadDate } from '../../config/media';
 import { getFriendlyFirestoreError } from '../../services/firebase';
+import firebaseConfig from '../../../firebase-applet-config.json';
 
 type AdminTab =
   | 'artist_approvals'
@@ -87,11 +88,11 @@ interface RejectTarget {
   record: ArtistProfile | TeamProfile | CreatorProfile;
 }
 
-const FIRESTORE_PROJECT_ID = 'yogic-palace-mx4wp';
-const FIRESTORE_DATABASE_ID = 'ai-studio-722ffa36-eb67-476d-bf2a-fcaa3aa3b0e0';
+const FIRESTORE_PROJECT_ID = firebaseConfig.projectId;
+const FIRESTORE_DATABASE_ID = firebaseConfig.firestoreDatabaseId;
 
 export const AdminView: React.FC = () => {
-  const { currentUser, userProfile, isAdmin, isSuperAdmin, loading, recheckAdminAccess } = useAuth();
+  const { currentUser, userProfile, isAdmin, isSuperAdmin, adminCheckMessage, loading, recheckAdminAccess } = useAuth();
   const {
     monetizationConfig,
     updateMonetizationConfig,
@@ -175,10 +176,11 @@ export const AdminView: React.FC = () => {
     setRechecking(true);
     setRecheckMsg(null);
     try {
-      const granted = await recheckAdminAccess();
-      if (!granted) {
+      const result = await recheckAdminAccess();
+      if (!result.granted) {
         setRecheckMsg(
-          'No active admins document was found for your UID yet. Double-check the database ID, collection name ("admins"), Document ID, and status ("active").'
+          result.message ||
+            'No active admins document was found for your UID yet. Double-check the database ID, collection name ("admins"), Document ID, role ("super_admin"), and status ("active").'
         );
       }
     } catch {
@@ -703,11 +705,9 @@ export const AdminView: React.FC = () => {
                 <li>
                   Add these fields:
                   <div className="mt-1.5 p-2.5 rounded-xl bg-white/80 border border-amber-200 font-mono text-[11px] space-y-0.5 text-stone-800">
-                    <div>uid (string): {currentUser.uid}</div>
-                    <div>email (string): {currentUser.email || 'mamatdip@gmail.com'}</div>
                     <div>role (string): super_admin</div>
                     <div>status (string): active</div>
-                    <div>createdAt (timestamp): now</div>
+                    <div>email (string, optional): {currentUser.email || 'mamatdip@gmail.com'}</div>
                   </div>
                 </li>
               </ol>
@@ -726,8 +726,10 @@ export const AdminView: React.FC = () => {
                   Your existing profile role ({userProfile?.primaryRole || 'artist'}) stays untouched.
                 </span>
               </div>
-              {recheckMsg && (
-                <p className="text-[11px] font-semibold text-rose-700 pt-1">{recheckMsg}</p>
+              {(recheckMsg || adminCheckMessage) && (
+                <p className="text-[11px] font-semibold text-rose-700 pt-1">
+                  {recheckMsg || adminCheckMessage}
+                </p>
               )}
             </div>
           </div>
@@ -1459,7 +1461,7 @@ export const AdminView: React.FC = () => {
                       </span>
                     </div>
                     <p className="text-[11px] text-stone-500 break-all">
-                      {rec.email} • UID: <code className="font-mono">{rec.uid}</code>
+                      {rec.email ? `${rec.email} • ` : ''}UID: <code className="font-mono">{rec.uid}</code>
                     </p>
                   </div>
 

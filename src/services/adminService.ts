@@ -326,12 +326,14 @@ export async function fetchAdminRegistry(): Promise<AdminRecord[]> {
     const snap = await getDocs(query(collection(db, 'admins'), limit(100)));
     return snap.docs.map((d) => {
       const raw = d.data() as Record<string, unknown>;
+      const normalizedRole = typeof raw.role === 'string' ? raw.role.trim().toLowerCase() : '';
+      const normalizedStatus = typeof raw.status === 'string' ? raw.status.trim().toLowerCase() : 'active';
       return {
         uid: typeof raw.uid === 'string' && raw.uid ? raw.uid : d.id,
-        email: typeof raw.email === 'string' ? raw.email : '',
+        email: typeof raw.email === 'string' ? raw.email.trim() : '',
         displayName: typeof raw.displayName === 'string' ? raw.displayName : undefined,
-        role: raw.role === 'super_admin' ? 'super_admin' : 'admin',
-        status: raw.status === 'revoked' ? 'revoked' : 'active',
+        role: normalizedRole === 'super_admin' ? 'super_admin' : 'admin',
+        status: normalizedStatus === 'active' ? 'active' : 'revoked',
         addedBy: typeof raw.addedBy === 'string' ? raw.addedBy : undefined,
         createdAt: toISOStringSafe(raw.createdAt),
         updatedAt: toOptionalISO(raw.updatedAt),

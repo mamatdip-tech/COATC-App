@@ -245,11 +245,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onOpenAuth, onOpen
     setCheckingAdmin(true);
     setAdminCheckMsg(null);
     try {
-      const granted = await recheckAdminAccess();
+      const result = await recheckAdminAccess();
       setAdminCheckMsg(
-        granted
+        result.granted
           ? 'Admin access verified! You can now open the Admin Dashboard.'
-          : 'No active admins document found yet for your UID.'
+          : result.message || 'No active admins document found yet for your UID.'
       );
     } catch {
       setAdminCheckMsg('Could not verify admin access right now.');

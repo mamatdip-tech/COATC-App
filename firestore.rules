@@ -40,14 +40,32 @@ service cloud.firestore {
         && request.auth.token.email.lower() == 'mamatdip@gmail.com';
     }
 
-    // Super Admin check: strictly restricted to the designated owner account WITH an active
-    // `role: 'super_admin'` document in the trusted `admins` registry.
+    function isActiveStatus(data) {
+      return !('status' in data)
+        || (data.status is string && data.status.lower() == 'active');
+    }
+
+    function hasAdminRole(data, expectedRole) {
+      return ('role' in data)
+        && data.role is string
+        && data.role.lower() == expectedRole;
+    }
+
+    // Allows omitting `email` (or empty string) on the Console-created owner `super_admin` doc,
+    // while still rejecting a document that explicitly specifies a different email.
+    function isSuperAdminDocEmailValid(data) {
+      return !('email' in data)
+        || (data.email is string && (data.email == '' || data.email.lower() == 'mamatdip@gmail.com'));
+    }
+
+    // Super Admin check: strictly restricted to the designated owner account (verified via signed
+    // Firebase Auth token email) WITH an active `role: 'super_admin'` document at `admins/{uid}`.
     function isSuperAdmin() {
       return isOwnerEmail()
         && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
-        && get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.get('status', 'active') == 'active'
-        && get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.get('role', '') == 'super_admin'
-        && get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.get('email', '').lower() == 'mamatdip@gmail.com';
+        && isActiveStatus(get(/databases/$(database)/documents/admins/$(request.auth.uid)).data)
+        && hasAdminRole(get(/databases/$(database)/documents/admins/$(request.auth.uid)).data, 'super_admin')
+        && isSuperAdminDocEmailValid(get(/databases/$(database)/documents/admins/$(request.auth.uid)).data);
     }
 
     // Admin check: active Super Admin OR active regular `admin` moderator (malformed/other roles are denied).
@@ -56,8 +74,8 @@ service cloud.firestore {
         || (
           isSignedIn()
           && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
-          && get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.get('status', 'active') == 'active'
-          && get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.get('role', '') == 'admin'
+          && isActiveStatus(get(/databases/$(database)/documents/admins/$(request.auth.uid)).data)
+          && hasAdminRole(get(/databases/$(database)/documents/admins/$(request.auth.uid)).data, 'admin')
         );
     }
 
