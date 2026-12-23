@@ -4,6 +4,7 @@ import { CreatorProfile } from '../../types';
 import { Card, Badge, Button } from '../common/UIComponents';
 import { useApp } from '../../context/AppContext';
 import { useAuth } from '../../context/AuthContext';
+import { isRecordEffectivelyVerified } from '../../services/adminService';
 
 interface CreatorCardProps {
   creator: CreatorProfile;
@@ -38,7 +39,7 @@ export const CreatorCard: React.FC<CreatorCardProps> = ({ creator, onSelect, onS
               className="w-16 h-16 rounded-2xl object-cover border-2 border-amber-500/80 shadow-xs"
               loading="lazy"
             />
-            {creator.isVerified && (
+            {isRecordEffectivelyVerified(creator) && (
               <div className="absolute -bottom-1 -right-1 bg-amber-500 text-stone-950 p-0.5 rounded-full shadow-xs">
                 <Award className="w-3.5 h-3.5 fill-current" />
               </div>

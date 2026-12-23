@@ -17,6 +17,7 @@ import { fetchCreatorPublicVideos } from '../../services/videoService';
 import { formatRelativeDate, formatViewsCount } from '../../config/media';
 import { useApp } from '../../context/AppContext';
 import { getFriendlyFirestoreError } from '../../services/firebase';
+import { isRecordEffectivelyVerified } from '../../services/adminService';
 
 export interface CreatorProfileTarget {
   ownerId: string;
@@ -155,9 +156,10 @@ export const CreatorProfileModal: React.FC<CreatorProfileModalProps> = ({
     matchedArtist?.bio ||
     matchedCreator?.bio ||
     '';
-  const isVerified = Boolean(
-    matchedTeam?.isVerified || matchedArtist?.isVerified || matchedCreator?.isVerified
-  );
+  const isVerified =
+    isRecordEffectivelyVerified(matchedTeam) ||
+    isRecordEffectivelyVerified(matchedArtist) ||
+    isRecordEffectivelyVerified(matchedCreator);
   const followersCount =
     matchedCreator?.followersCount || matchedTeam?.followersCount || matchedArtist?.followersCount || 0;
   const externalYoutubeUrl =

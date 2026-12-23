@@ -315,7 +315,10 @@ function AppShell() {
         {activeTab === 'rewards' && <RewardsPoolView />}
 
         {activeTab === 'dashboard' && (
-          <DashboardView onOpenAuth={handleOpenAuth} />
+          <DashboardView
+            onOpenAuth={handleOpenAuth}
+            onOpenAdmin={() => setActiveTab('admin')}
+          />
         )}
 
         {activeTab === 'admin' && <AdminView />}

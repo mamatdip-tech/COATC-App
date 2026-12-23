@@ -36,6 +36,7 @@ import { Button, Badge } from '../common/UIComponents';
 import { ODISHA_DISTRICTS, getTownsForDistrict } from '../../config/districts';
 import { INITIAL_CATEGORIES, TEAM_TYPES_CONFIG } from '../../config/categories';
 import { Modal } from '../common/Modal';
+import { isRecordEffectivelyVerified } from '../../services/adminService';
 
 interface TeamsViewProps {
   onSelectTeam: (team: TeamProfile) => void;
@@ -152,7 +153,7 @@ export const TeamsView: React.FC<TeamsViewProps> = ({
     else if (selectedPriceRange === '25k_plus') matchesPrice = (t.startingPrice || 0) > 25000;
 
     const matchesAvailability = !filterAvailableOnly || t.isAvailableForBooking === true;
-    const matchesVerified = !filterVerifiedOnly || t.isVerified === true;
+    const matchesVerified = !filterVerifiedOnly || isRecordEffectivelyVerified(t);
 
     return (
       matchesSearch &&
@@ -198,7 +199,7 @@ export const TeamsView: React.FC<TeamsViewProps> = ({
     else if (selectedPriceRange === '25k_plus') matchesPrice = (a.startingPrice || 0) > 25000;
 
     const matchesAvailability = !filterAvailableOnly || a.isAvailableForBooking === true;
-    const matchesVerified = !filterVerifiedOnly || a.isVerified === true;
+    const matchesVerified = !filterVerifiedOnly || isRecordEffectivelyVerified(a);
 
     return (
       matchesSearch &&
@@ -226,7 +227,7 @@ export const TeamsView: React.FC<TeamsViewProps> = ({
       selectedDistrict === 'All Odisha' ||
       c.districtName?.toLowerCase() === selectedDistrict.toLowerCase();
 
-    const matchesVerified = !filterVerifiedOnly || c.isVerified === true;
+    const matchesVerified = !filterVerifiedOnly || isRecordEffectivelyVerified(c);
 
     return matchesSearch && matchesDistrict && matchesVerified;
   });
@@ -305,7 +306,7 @@ export const TeamsView: React.FC<TeamsViewProps> = ({
       leadRole: newLeadRole,
       gallery: [],
       isAvailableForBooking: true,
-      isDemo: true,
+      isDemo: !userProfile,
     });
 
     setIsRegisterModalOpen(false);

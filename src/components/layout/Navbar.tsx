@@ -32,7 +32,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   onToggleLang,
   onOpenAuth,
 }) => {
-  const { userProfile, isAdmin, logout } = useAuth();
+  const { userProfile, isAdmin, isSuperAdmin, logout } = useAuth();
 
   return (
     <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-stone-200/80">
@@ -193,7 +193,11 @@ export const Navbar: React.FC<NavbarProps> = ({
                     {userProfile.displayName}
                   </div>
                   <div className="text-[10px] text-amber-700 capitalize font-medium">
-                    {userProfile.onboardingCompleted
+                    {isSuperAdmin
+                      ? 'Super Admin'
+                      : isAdmin
+                      ? 'Admin'
+                      : userProfile.onboardingCompleted
                       ? userProfile.primaryRole?.replace('_', ' ') || 'Member'
                       : 'Setup pending'}
                   </div>
@@ -211,7 +215,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                   title="Admin Dashboard"
                 >
                   <ShieldCheck className="w-4 h-4 text-amber-500" />
-                  <span className="hidden sm:inline">Admin</span>
+                  <span className="hidden sm:inline">{isSuperAdmin ? 'Super Admin' : 'Admin'}</span>
                 </button>
               )}
 

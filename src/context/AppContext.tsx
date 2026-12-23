@@ -26,8 +26,20 @@ import {
 } from '../data/mockData';
 import { INITIAL_CATEGORIES } from '../config/categories';
 import { ODISHA_DISTRICTS, OdishaDistrict } from '../config/districts';
-import { db } from '../services/firebase';
-import { collection, doc, setDoc, getDocs, updateDoc, addDoc } from 'firebase/firestore';
+import { auth, db } from '../services/firebase';
+import { doc, setDoc } from 'firebase/firestore';
+import {
+  createArtistInFirestore,
+  createTeamInFirestore,
+  fetchFirestoreArtists,
+  fetchFirestoreCreators,
+  fetchFirestoreTeams,
+} from '../services/adminService';
+
+function mergeById<T extends { id: string }>(remote: T[], local: T[]): T[] {
+  const seen = new Set(remote.map((item) => item.id));
+  return [...remote, ...local.filter((item) => !seen.has(item.id))];
+}
 
 interface AppContextType {
   artists: ArtistProfile[];
@@ -74,6 +86,7 @@ interface AppContextType {
   supportCreator: (creatorId: string, creatorName: string, fanId: string, fanName: string, amount: number, message?: string) => Promise<void>;
   addCategory: (categoryName: string) => void;
   removeCategory: (categoryName: string) => void;
+  refreshDirectoryFromFirestore: () => Promise<void>;
 }
 
 const AppContext = createContext<AppContextType | undefined>(undefined);
@@ -252,6 +265,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   useEffect(() => {
     localStorage.setItem('coatc_support_txns', JSON.stringify(supportTransactions));
   }, [supportTransactions]);
+
+  // Read-only merge of real Firestore directory records so approvalStatus/isVerified stay authoritative
+  const refreshDirectoryFromFirestore = React.useCallback(async () => {
+    const [artistsRes, teamsRes, creatorsRes] = await Promise.allSettled([
+      fetchFirestoreArtists(),
+      fetchFirestoreTeams(),
+      fetchFirestoreCreators(),
+    ]);
+    if (artistsRes.status === 'fulfilled' && artistsRes.value.length > 0) {
+      setArtists((prev) => mergeById(artistsRes.value, prev));
+    }
+    if (teamsRes.status === 'fulfilled' && teamsRes.value.length > 0) {
+      setTeams((prev) => mergeById(teamsRes.value, prev));
+    }
+    if (creatorsRes.status === 'fulfilled' && creatorsRes.value.length > 0) {
+      setCreators((prev) => mergeById(creatorsRes.value, prev));
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshDirectoryFromFirestore();
+  }, [refreshDirectoryFromFirestore]);
 
   // FOLLOW ACTIONS
   const toggleFollow = (targetId: string, targetType: 'team' | 'artist' | 'creator', userId: string) => {
@@ -469,11 +504,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const newArt: ArtistProfile = {
       ...artistData,
       id: newId,
+      isVerified: false,
+      approvalStatus: 'pending',
       followersCount: 0,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     };
     setArtists((prev) => [newArt, ...prev]);
+
+    if (auth.currentUser) {
+      const { isVerified: _v, approvalStatus: _s, ...safeArtist } = artistData;
+      void createArtistInFirestore({
+        ...safeArtist,
+        ownerId: auth.currentUser.uid,
+        isDemo: false,
+      })
+        .then((saved) => {
+          setArtists((prev) => prev.map((a) => (a.id === newId ? saved : a)));
+        })
+        .catch((err) => {
+          console.warn('Could not persist artist application to Firestore:', err);
+        });
+    }
   };
 
   const createTeam = (
@@ -483,6 +535,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const newTeam: TeamProfile = {
       ...teamData,
       id: newId,
+      isVerified: false,
+      approvalStatus: 'pending',
       rating: 5.0,
       reviewCount: 0,
       followersCount: 0,
@@ -492,6 +546,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       district: teamData.districtName,
     };
     setTeams((prev) => [newTeam, ...prev]);
+
+    if (auth.currentUser) {
+      const { isVerified: _v, approvalStatus: _s, ...safeTeam } = teamData;
+      void createTeamInFirestore({
+        ...safeTeam,
+        ownerId: auth.currentUser.uid,
+        location: teamData.town || teamData.districtName,
+        district: teamData.districtName,
+        isDemo: false,
+      })
+        .then((saved) => {
+          setTeams((prev) => prev.map((t) => (t.id === newId ? saved : t)));
+        })
+        .catch((err) => {
+          console.warn('Could not persist team application to Firestore:', err);
+        });
+    }
   };
 
   const createCreatorProfile = (
@@ -594,15 +665,33 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const toggleTeamVerification = (teamId: string) => {
-    setTeams((prev) => prev.map((t) => (t.id === teamId ? { ...t, isVerified: !t.isVerified } : t)));
+    setTeams((prev) =>
+      prev.map((t) => {
+        if (t.id !== teamId) return t;
+        const nextVerified = !t.isVerified;
+        return { ...t, isVerified: nextVerified, approvalStatus: nextVerified ? 'approved' : 'pending' };
+      })
+    );
   };
 
   const toggleArtistVerification = (artistId: string) => {
-    setArtists((prev) => prev.map((a) => (a.id === artistId ? { ...a, isVerified: !a.isVerified } : a)));
+    setArtists((prev) =>
+      prev.map((a) => {
+        if (a.id !== artistId) return a;
+        const nextVerified = !a.isVerified;
+        return { ...a, isVerified: nextVerified, approvalStatus: nextVerified ? 'approved' : 'pending' };
+      })
+    );
   };
 
   const toggleCreatorVerification = (creatorId: string) => {
-    setCreators((prev) => prev.map((c) => (c.id === creatorId ? { ...c, isVerified: !c.isVerified } : c)));
+    setCreators((prev) =>
+      prev.map((c) => {
+        if (c.id !== creatorId) return c;
+        const nextVerified = !c.isVerified;
+        return { ...c, isVerified: nextVerified, approvalStatus: nextVerified ? 'approved' : 'pending' };
+      })
+    );
   };
 
   const toggleCreatorMonetization = (creatorId: string) => {
@@ -734,6 +823,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         supportCreator,
         addCategory,
         removeCategory,
+        refreshDirectoryFromFirestore,
       }}
     >
       {children}

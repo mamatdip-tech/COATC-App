@@ -4,6 +4,7 @@ import { ArtistProfile } from '../../types';
 import { Card, Button, Badge } from '../common/UIComponents';
 import { useAuth } from '../../context/AuthContext';
 import { useApp } from '../../context/AppContext';
+import { isRecordEffectivelyVerified } from '../../services/adminService';
 
 interface ArtistCardProps {
   artist: ArtistProfile;
@@ -46,7 +47,7 @@ export const ArtistCard: React.FC<ArtistCardProps> = ({ artist, onBook, onSelect
             <Music className="w-3 h-3" />
             <span>Artist</span>
           </span>
-          {artist.isVerified && (
+          {isRecordEffectivelyVerified(artist) && (
             <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-600/90 text-white backdrop-blur-xs flex items-center gap-1">
               <CheckCircle className="w-3 h-3" />
               <span>Verified</span>

@@ -5,6 +5,7 @@ import { Card, Button, Badge } from '../common/UIComponents';
 import { useAuth } from '../../context/AuthContext';
 import { useApp } from '../../context/AppContext';
 import { TEAM_TYPES_CONFIG } from '../../config/categories';
+import { isRecordEffectivelyVerified } from '../../services/adminService';
 
 interface TeamCardProps {
   team: TeamProfile;
@@ -54,7 +55,7 @@ export const TeamCard: React.FC<TeamCardProps> = ({ team, onBook, onSelect }) =>
           >
             {teamTypeCfg.label}
           </span>
-          {team.isVerified && (
+          {isRecordEffectivelyVerified(team) && (
             <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-600/90 text-white backdrop-blur-xs flex items-center gap-1">
               <CheckCircle className="w-3 h-3" />
               <span>Verified</span>

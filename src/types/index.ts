@@ -11,6 +11,32 @@ export type UserRole =
   | 'organizer'
   | 'admin';
 
+export type AdminRole = 'super_admin' | 'admin';
+export type ApprovalStatus = 'pending' | 'approved' | 'rejected';
+
+export interface AdminRecord {
+  uid: string;
+  email: string;
+  displayName?: string;
+  role: AdminRole;
+  status: 'active' | 'revoked';
+  addedBy?: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  actorId: string;
+  actorEmail?: string;
+  action: string;
+  targetType: 'artist' | 'team' | 'creator' | 'admin' | 'video' | 'report';
+  targetId: string;
+  targetName?: string;
+  details?: string;
+  createdAt: string;
+}
+
 export interface UserProfile {
   id: string;
   email: string;
@@ -64,6 +90,12 @@ export interface ArtistProfile {
   };
   followersCount: number;
   isVerified: boolean;
+  approvalStatus?: ApprovalStatus;
+  rejectionReason?: string;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  verifiedAt?: string;
+  phoneNumber?: string;
   startingPrice: number;
   isAvailableForBooking: boolean;
   isDemo?: boolean;
@@ -85,6 +117,12 @@ export interface TeamProfile {
   photoURL: string;
   coverURL?: string;
   isVerified: boolean;
+  approvalStatus?: ApprovalStatus;
+  rejectionReason?: string;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  verifiedAt?: string;
+  phoneNumber?: string;
   rating: number;
   reviewCount: number;
   followersCount: number;
@@ -129,6 +167,11 @@ export interface CreatorProfile {
   town?: string;
   location: string;
   isVerified: boolean;
+  approvalStatus?: ApprovalStatus;
+  rejectionReason?: string;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  verifiedAt?: string;
   followersCount: number;
   totalVideos: number;
   totalViews: number;

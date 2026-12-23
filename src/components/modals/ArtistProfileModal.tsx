@@ -16,6 +16,7 @@ import { Modal } from '../common/Modal';
 import { Button } from '../common/UIComponents';
 import { useAuth } from '../../context/AuthContext';
 import { useApp } from '../../context/AppContext';
+import { isRecordEffectivelyVerified } from '../../services/adminService';
 
 interface ArtistProfileModalProps {
   artist: ArtistProfile | null;
@@ -102,7 +103,7 @@ export const ArtistProfileModal: React.FC<ArtistProfileModalProps> = ({
                 <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-600 text-white">
                   Individual Artist
                 </span>
-                {artist.isVerified && (
+                {isRecordEffectivelyVerified(artist) && (
                   <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-600 text-white flex items-center gap-1">
                     <CheckCircle className="w-3 h-3" /> Verified
                   </span>

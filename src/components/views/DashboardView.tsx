@@ -27,6 +27,10 @@ import {
   Trash2,
   ExternalLink,
   Briefcase,
+  ShieldCheck,
+  Copy,
+  Check,
+  RefreshCw,
 } from 'lucide-react';
 import { Card, Badge, Button } from '../common/UIComponents';
 import { BookingEnquiry, BookingStatus } from '../../types';
@@ -34,16 +38,19 @@ import { ODISHA_DISTRICTS, getTownsForDistrict } from '../../config/districts';
 
 interface DashboardViewProps {
   onOpenAuth?: (mode?: 'signin' | 'signup' | 'onboarding') => void;
+  onOpenAdmin?: () => void;
 }
 
-export const DashboardView: React.FC<DashboardViewProps> = ({ onOpenAuth }) => {
+export const DashboardView: React.FC<DashboardViewProps> = ({ onOpenAuth, onOpenAdmin }) => {
   const {
     currentUser,
     userProfile,
     isAdmin,
+    isSuperAdmin,
     updateProfileDetails,
     sendVerificationEmail,
     refreshAuthUser,
+    recheckAdminAccess,
   } = useAuth();
   const {
     bookings,
@@ -68,6 +75,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onOpenAuth }) => {
   const [verifyMsg, setVerifyMsg] = useState<string | null>(null);
   const [verifyErr, setVerifyErr] = useState<string | null>(null);
   const [verifyBusy, setVerifyBusy] = useState(false);
+  const [uidCopied, setUidCopied] = useState(false);
+  const [checkingAdmin, setCheckingAdmin] = useState(false);
+  const [adminCheckMsg, setAdminCheckMsg] = useState<string | null>(null);
 
   // Edit profile form state
   const [editName, setEditName] = useState(userProfile?.displayName || '');
@@ -220,6 +230,34 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onOpenAuth }) => {
     }
   };
 
+  const handleCopyUid = async () => {
+    if (!currentUser?.uid) return;
+    try {
+      await navigator.clipboard.writeText(currentUser.uid);
+      setUidCopied(true);
+      setTimeout(() => setUidCopied(false), 2500);
+    } catch {
+      setAdminCheckMsg('Could not copy automatically. Please select and copy your UID below.');
+    }
+  };
+
+  const handleRecheckAdmin = async () => {
+    setCheckingAdmin(true);
+    setAdminCheckMsg(null);
+    try {
+      const granted = await recheckAdminAccess();
+      setAdminCheckMsg(
+        granted
+          ? 'Admin access verified! You can now open the Admin Dashboard.'
+          : 'No active admins document found yet for your UID.'
+      );
+    } catch {
+      setAdminCheckMsg('Could not verify admin access right now.');
+    } finally {
+      setCheckingAdmin(false);
+    }
+  };
+
   const handleDistrictSelect = (dId: string) => {
     clearProfileFeedback();
     setEditDistrictId(dId);
@@ -362,8 +400,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onOpenAuth }) => {
                 {role.replace('_', ' ').toUpperCase()}
               </span>
               {isAdmin && (
-                <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-stone-900 text-amber-400">
-                  ADMIN
+                <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-stone-900 text-amber-400 flex items-center gap-1">
+                  <ShieldCheck className="w-3 h-3" />
+                  <span>{isSuperAdmin ? 'SUPER ADMIN' : 'ADMIN'}</span>
                 </span>
               )}
               {userProfile.isVerified && (
@@ -379,6 +418,36 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onOpenAuth }) => {
                 ? ` • ${userProfile.town ? `${userProfile.town}, ` : ''}${userProfile.districtName}`
                 : ' • Location not set'}
             </p>
+            <div className="mt-1.5 flex items-center gap-1.5 flex-wrap text-[11px] text-stone-500">
+              <span>Auth UID:</span>
+              <code className="px-1.5 py-0.5 rounded bg-stone-100 border border-stone-200 text-stone-700 font-mono text-[10px] break-all">
+                {currentUser.uid}
+              </code>
+              <button
+                type="button"
+                onClick={() => void handleCopyUid()}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-stone-100 hover:bg-stone-200 text-stone-700 font-semibold transition-colors"
+                title="Copy your Firebase Authentication UID"
+              >
+                {uidCopied ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+                <span>{uidCopied ? 'Copied' : 'Copy UID'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleRecheckAdmin()}
+                disabled={checkingAdmin}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-semibold transition-colors disabled:opacity-60"
+                title="Re-check admin access from Firestore"
+              >
+                <RefreshCw className={`w-3 h-3 ${checkingAdmin ? 'animate-spin' : ''}`} />
+                <span>{checkingAdmin ? 'Checking...' : 'Check Admin'}</span>
+              </button>
+            </div>
+            {adminCheckMsg && (
+              <p className={`text-[11px] font-semibold mt-1 ${isAdmin ? 'text-emerald-700' : 'text-amber-800'}`}>
+                {adminCheckMsg}
+              </p>
+            )}
             {userProfile.phoneNumber && (
               <p className="text-xs text-stone-500 mt-0.5 flex items-center gap-1">
                 <Phone className="w-3 h-3 text-stone-400 shrink-0" />
@@ -391,15 +460,30 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onOpenAuth }) => {
           </div>
         </div>
 
-        <Button
-          variant="primary"
-          size="sm"
-          onClick={() => setActiveTab('profile')}
-          className="flex items-center justify-center gap-1.5 shrink-0 w-full md:w-auto font-bold shadow-sm"
-        >
-          <UserCog className="w-4 h-4" />
-          <span>Edit Profile / Settings</span>
-        </Button>
+        <div className="flex flex-col sm:flex-row gap-2 shrink-0 w-full md:w-auto">
+          {onOpenAdmin && (
+            <Button
+              variant={isAdmin ? 'secondary' : 'outline'}
+              size="sm"
+              onClick={onOpenAdmin}
+              className={`flex items-center justify-center gap-1.5 shrink-0 font-bold ${
+                isAdmin ? 'bg-stone-900 text-amber-400 hover:bg-stone-800 border-stone-900' : 'text-stone-700'
+              }`}
+            >
+              <ShieldCheck className="w-4 h-4" />
+              <span>{isAdmin ? 'Open Admin Dashboard' : 'Admin Access'}</span>
+            </Button>
+          )}
+          <Button
+            variant="primary"
+            size="sm"
+            onClick={() => setActiveTab('profile')}
+            className="flex items-center justify-center gap-1.5 shrink-0 font-bold shadow-sm"
+          >
+            <UserCog className="w-4 h-4" />
+            <span>Edit Profile / Settings</span>
+          </Button>
+        </div>
       </div>
 
       {/* Tabs (wrap on mobile so Profile Settings is always visible without horizontal scrolling) */}

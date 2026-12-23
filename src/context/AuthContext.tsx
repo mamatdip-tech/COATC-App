@@ -20,7 +20,7 @@ import {
   isPublicSignupRole,
   OperationType,
 } from '../services/firebase';
-import { UserProfile, UserRole } from '../types';
+import { AdminRecord, UserProfile, UserRole } from '../types';
 import { getDistrictById, getTownsForDistrict } from '../config/districts';
 
 export interface ProfileUpdateInput {
@@ -59,6 +59,8 @@ interface AuthContextType {
   currentUser: User | null;
   userProfile: UserProfile | null;
   isAdmin: boolean;
+  isSuperAdmin: boolean;
+  adminRecord: AdminRecord | null;
   authReady: boolean;
   loading: boolean;
   authError: string | null;
@@ -83,6 +85,7 @@ interface AuthContextType {
   updateProfileDetails: (data: ProfileUpdateInput) => Promise<void>;
   sendVerificationEmail: () => Promise<void>;
   refreshAuthUser: () => Promise<void>;
+  recheckAdminAccess: () => Promise<boolean>;
   sendPasswordReset: (email: string) => Promise<void>;
 }
 
@@ -178,6 +181,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
   const [isAdmin, setIsAdmin] = useState<boolean>(false);
+  const [isSuperAdmin, setIsSuperAdmin] = useState<boolean>(false);
+  const [adminRecord, setAdminRecord] = useState<AdminRecord | null>(null);
   const [authReady, setAuthReady] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(true);
   const [authError, setAuthError] = useState<string | null>(null);
@@ -189,14 +194,40 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const clearAuthError = useCallback(() => setAuthError(null), []);
 
-  const checkServerAdminGrant = useCallback(async (uid: string): Promise<boolean> => {
-    try {
-      const adminSnap = await getDoc(doc(db, 'admins', uid));
-      return adminSnap.exists();
-    } catch {
-      return false;
-    }
-  }, []);
+  const checkServerAdminGrant = useCallback(
+    async (
+      uid: string
+    ): Promise<{ isAdmin: boolean; isSuperAdmin: boolean; adminRecord: AdminRecord | null }> => {
+      try {
+        const adminSnap = await getDoc(doc(db, 'admins', uid));
+        if (!adminSnap.exists()) {
+          return { isAdmin: false, isSuperAdmin: false, adminRecord: null };
+        }
+        const raw = adminSnap.data() as Record<string, unknown>;
+        const status = raw.status === 'revoked' ? 'revoked' : 'active';
+        const role = raw.role === 'super_admin' ? 'super_admin' : 'admin';
+        const record: AdminRecord = {
+          uid: typeof raw.uid === 'string' && raw.uid ? raw.uid : uid,
+          email: typeof raw.email === 'string' ? raw.email : '',
+          displayName: typeof raw.displayName === 'string' ? raw.displayName : undefined,
+          role,
+          status,
+          addedBy: typeof raw.addedBy === 'string' ? raw.addedBy : undefined,
+          createdAt: toISOStringSafe(raw.createdAt),
+          updatedAt: raw.updatedAt ? toISOStringSafe(raw.updatedAt) : undefined,
+        };
+        const active = status === 'active';
+        return {
+          isAdmin: active,
+          isSuperAdmin: active && role === 'super_admin',
+          adminRecord: record,
+        };
+      } catch {
+        return { isAdmin: false, isSuperAdmin: false, adminRecord: null };
+      }
+    },
+    []
+  );
 
   // Fetches existing user doc without overwriting it; creates an initial pre-onboarding doc ONLY if absent.
   const loadOrCreateUserProfile = useCallback(async (user: User): Promise<UserProfile> => {
@@ -256,6 +287,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (!user) {
         setUserProfile(null);
         setIsAdmin(false);
+        setIsSuperAdmin(false);
+        setAdminRecord(null);
         setAuthReady(true);
         setLoading(false);
         return;
@@ -267,16 +300,20 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       try {
-        const [profile, adminStatus] = await Promise.all([
+        const [profile, adminGrant] = await Promise.all([
           loadOrCreateUserProfile(user),
           checkServerAdminGrant(user.uid),
         ]);
         setUserProfile(profile);
-        setIsAdmin(adminStatus);
+        setIsAdmin(adminGrant.isAdmin);
+        setIsSuperAdmin(adminGrant.isSuperAdmin);
+        setAdminRecord(adminGrant.adminRecord);
         setAuthError(null);
       } catch (err) {
         setUserProfile(null);
         setIsAdmin(false);
+        setIsSuperAdmin(false);
+        setAdminRecord(null);
         setAuthError(getFriendlyAuthError(err));
       } finally {
         setAuthReady(true);
@@ -374,6 +411,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setCurrentUser(user);
       setUserProfile(profile);
       setIsAdmin(false);
+      setIsSuperAdmin(false);
+      setAdminRecord(null);
 
       // Send email verification link (non-blocking best-effort)
       try {
@@ -402,13 +441,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setAuthError(null);
     try {
       const cred = await signInWithEmailAndPassword(auth, trimmedEmail, pass);
-      const [profile, adminStatus] = await Promise.all([
+      const [profile, adminGrant] = await Promise.all([
         loadOrCreateUserProfile(cred.user),
         checkServerAdminGrant(cred.user.uid),
       ]);
       setCurrentUser(cred.user);
       setUserProfile(profile);
-      setIsAdmin(adminStatus);
+      setIsAdmin(adminGrant.isAdmin);
+      setIsSuperAdmin(adminGrant.isSuperAdmin);
+      setAdminRecord(adminGrant.adminRecord);
     } catch (err) {
       const friendly = getFriendlyAuthError(err);
       setAuthError(friendly);
@@ -424,13 +465,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setAuthError(null);
     try {
       const res = await signInWithPopup(auth, googleProvider);
-      const [profile, adminStatus] = await Promise.all([
+      const [profile, adminGrant] = await Promise.all([
         loadOrCreateUserProfile(res.user),
         checkServerAdminGrant(res.user.uid),
       ]);
       setCurrentUser(res.user);
       setUserProfile(profile);
-      setIsAdmin(adminStatus);
+      setIsAdmin(adminGrant.isAdmin);
+      setIsSuperAdmin(adminGrant.isSuperAdmin);
+      setAdminRecord(adminGrant.adminRecord);
       return profile;
     } catch (err) {
       const friendly = getFriendlyAuthError(err);
@@ -643,9 +686,26 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!auth.currentUser) return;
     await auth.currentUser.reload();
     setCurrentUser(auth.currentUser);
-    const adminStatus = await checkServerAdminGrant(auth.currentUser.uid);
-    setIsAdmin(adminStatus);
+    const adminGrant = await checkServerAdminGrant(auth.currentUser.uid);
+    setIsAdmin(adminGrant.isAdmin);
+    setIsSuperAdmin(adminGrant.isSuperAdmin);
+    setAdminRecord(adminGrant.adminRecord);
   };
+
+  const recheckAdminAccess = useCallback(async (): Promise<boolean> => {
+    const uid = auth.currentUser?.uid || currentUser?.uid;
+    if (!uid) {
+      setIsAdmin(false);
+      setIsSuperAdmin(false);
+      setAdminRecord(null);
+      return false;
+    }
+    const adminGrant = await checkServerAdminGrant(uid);
+    setIsAdmin(adminGrant.isAdmin);
+    setIsSuperAdmin(adminGrant.isSuperAdmin);
+    setAdminRecord(adminGrant.adminRecord);
+    return adminGrant.isAdmin;
+  }, [checkServerAdminGrant, currentUser?.uid]);
 
   const sendPasswordReset = async (email: string) => {
     const trimmed = email.trim();
@@ -670,6 +730,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setUserProfile(null);
     setCurrentUser(null);
     setIsAdmin(false);
+    setIsSuperAdmin(false);
+    setAdminRecord(null);
     setAuthError(null);
     try {
       localStorage.removeItem('coatc_user_profile');
@@ -684,6 +746,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         currentUser,
         userProfile,
         isAdmin,
+        isSuperAdmin,
+        adminRecord,
         authReady,
         loading,
         authError,
@@ -696,6 +760,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         updateProfileDetails,
         sendVerificationEmail,
         refreshAuthUser,
+        recheckAdminAccess,
         sendPasswordReset,
       }}
     >

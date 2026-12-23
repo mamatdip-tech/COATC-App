@@ -32,9 +32,19 @@ service cloud.firestore {
       return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
-    // Trusted server-side admin registry ONLY (no hardcoded emails or client-assignable roles)
+    // Trusted server-side admin registry ONLY (no hardcoded emails or client-assignable roles).
+    // Supports optional `status: 'active' | 'revoked'` (defaults to 'active' for backward compatibility).
     function isAdmin() {
-      return isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+        && get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.get('status', 'active') == 'active';
+    }
+
+    // Super Admin check: requires `role: 'super_admin'` in the trusted admins registry.
+    // Initial Super Admin document MUST be created in Firebase Console or via trusted Admin SDK.
+    function isSuperAdmin() {
+      return isAdmin()
+        && get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.get('role', '') == 'super_admin';
     }
 
     function isPublicRole(role) {
@@ -190,11 +200,33 @@ service cloud.firestore {
         && isValidUserOptionalFields(data);
     }
 
-    // Trusted Admin Registry — ZERO client writes (must be created via Firebase Console or Admin SDK)
+    // Trusted Admin Registry
+    // - Initial Super Admin MUST be created in Firebase Console / Admin SDK (zero client self-promotion).
+    // - Existing Super Admins can only grant/revoke regular `admin` moderators (never `super_admin`).
     match /admins/{adminId} {
       allow get: if isValidId(adminId) && (isOwner(adminId) || isAdmin());
       allow list: if isAdmin();
-      allow create, update, delete: if false;
+      allow create: if isSuperAdmin()
+        && isValidId(adminId)
+        && incoming().keys().hasAll(['uid', 'email', 'role', 'status', 'createdAt'])
+        && incoming().keys().hasOnly(['uid', 'email', 'displayName', 'role', 'status', 'addedBy', 'createdAt', 'updatedAt'])
+        && incoming().uid == adminId
+        && incoming().email is string
+        && incoming().email.size() > 0
+        && incoming().email.size() <= 200
+        && incoming().role == 'admin'
+        && incoming().status in ['active', 'revoked']
+        && (!('addedBy' in incoming()) || incoming().addedBy == request.auth.uid)
+        && incoming().createdAt == request.time;
+      allow update: if isSuperAdmin()
+        && isValidId(adminId)
+        && existing().get('role', 'admin') == 'admin'
+        && incoming().uid == existing().uid
+        && incoming().role == 'admin'
+        && incoming().status in ['active', 'revoked']
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'displayName', 'updatedAt'])
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
     }
 
     // Users collection — PII isolated to owner or trusted admin, strict zero-trust privilege enforcement
@@ -265,49 +297,125 @@ service cloud.firestore {
               'updatedAt'
             ])
           )
-          // Tier 4: Authenticated user recording one unique genuine view (+1 paired with /interactions/{videoId}_view_{uid})
-          || (
-            isReadableVideo(existing())
-            && incoming().diff(existing()).affectedKeys().hasOnly(['viewsCount', 'updatedAt'])
-            && incoming().viewsCount == existing().viewsCount + 1
-            && !exists(/databases/$(database)/documents/interactions/$(videoId + '_view_' + request.auth.uid))
-            && existsAfter(/databases/$(database)/documents/interactions/$(videoId + '_view_' + request.auth.uid))
-            && getAfter(/databases/$(database)/documents/interactions/$(videoId + '_view_' + request.auth.uid)).data.type == 'view'
-          )
         );
 
       allow delete: if isValidId(userId) && isAdmin();
     }
 
-    // Immutable Audit Logs
+    // Immutable Audit Logs (admins only; actors cannot spoof another UID)
     match /auditLogs/{logId} {
       allow read: if isAdmin();
-      allow create: if isAuthenticated();
+      allow create: if isAdmin()
+        && isValidId(logId)
+        && incoming().get('actorId', '') == request.auth.uid;
       allow update, delete: if false;
     }
 
-    // Artists collection
+    // Artists collection — only authorized Admins can approve, reject, or set isVerified = true
     match /artists/{artistId} {
       allow read: if true;
-      allow create: if isAuthenticated();
-      allow update: if isAuthenticated() && (resource.data.ownerId == request.auth.uid || isAdmin());
-      allow delete: if isAuthenticated() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isSignedIn()
+        && isValidId(artistId)
+        && incoming().ownerId == request.auth.uid
+        && (
+          isAdmin()
+          || (
+            incoming().get('isVerified', false) == false
+            && incoming().get('approvalStatus', 'pending') == 'pending'
+          )
+        );
+      allow update: if isSignedIn()
+        && isValidId(artistId)
+        && (
+          isAdmin()
+          || (
+            existing().ownerId == request.auth.uid
+            && incoming().ownerId == existing().ownerId
+            && incoming().get('isVerified', false) == existing().get('isVerified', false)
+            && incoming().get('approvalStatus', 'pending') == existing().get('approvalStatus', 'pending')
+            && !incoming().diff(existing()).affectedKeys().hasAny([
+              'isVerified',
+              'approvalStatus',
+              'verifiedAt',
+              'reviewedBy',
+              'reviewedAt',
+              'rejectionReason'
+            ])
+          )
+        );
+      allow delete: if isSignedIn() && isValidId(artistId) && (existing().ownerId == request.auth.uid || isAdmin());
     }
 
     // Teams collection (Kirtan, Danda, Krushnaguru, Cultural, Music, Dance, Other)
+    // Only authorized Admins can approve, reject, or set isVerified = true
     match /teams/{teamId} {
       allow read: if true;
-      allow create: if isAuthenticated();
-      allow update: if isAuthenticated() && (resource.data.ownerId == request.auth.uid || isAdmin());
-      allow delete: if isAuthenticated() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isSignedIn()
+        && isValidId(teamId)
+        && incoming().ownerId == request.auth.uid
+        && (
+          isAdmin()
+          || (
+            incoming().get('isVerified', false) == false
+            && incoming().get('approvalStatus', 'pending') == 'pending'
+          )
+        );
+      allow update: if isSignedIn()
+        && isValidId(teamId)
+        && (
+          isAdmin()
+          || (
+            existing().ownerId == request.auth.uid
+            && incoming().ownerId == existing().ownerId
+            && incoming().get('isVerified', false) == existing().get('isVerified', false)
+            && incoming().get('approvalStatus', 'pending') == existing().get('approvalStatus', 'pending')
+            && !incoming().diff(existing()).affectedKeys().hasAny([
+              'isVerified',
+              'approvalStatus',
+              'verifiedAt',
+              'reviewedBy',
+              'reviewedAt',
+              'rejectionReason'
+            ])
+          )
+        );
+      allow delete: if isSignedIn() && isValidId(teamId) && (existing().ownerId == request.auth.uid || isAdmin());
     }
 
-    // Creators collection
+    // Creators collection — only authorized Admins can set isVerified = true or monetization eligibility
     match /creators/{creatorId} {
       allow read: if true;
-      allow create: if isAuthenticated();
-      allow update: if isAuthenticated() && (resource.data.userId == request.auth.uid || isAdmin());
-      allow delete: if isAuthenticated() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if isSignedIn()
+        && isValidId(creatorId)
+        && incoming().userId == request.auth.uid
+        && (
+          isAdmin()
+          || (
+            incoming().get('isVerified', false) == false
+            && incoming().get('isMonetizationEligible', false) == false
+            && incoming().get('approvalStatus', 'pending') == 'pending'
+          )
+        );
+      allow update: if isSignedIn()
+        && isValidId(creatorId)
+        && (
+          isAdmin()
+          || (
+            existing().userId == request.auth.uid
+            && incoming().userId == existing().userId
+            && !incoming().diff(existing()).affectedKeys().hasAny([
+              'isVerified',
+              'approvalStatus',
+              'verifiedAt',
+              'reviewedBy',
+              'reviewedAt',
+              'rejectionReason',
+              'isMonetizationEligible',
+              'monetizationStatus'
+            ])
+          )
+        );
+      allow delete: if isSignedIn() && isValidId(creatorId) && (existing().userId == request.auth.uid || isAdmin());
     }
 
     // Video helpers (strict Spark free-plan bounds & zero fake views/likes)
