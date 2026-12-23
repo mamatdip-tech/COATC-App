@@ -264,7 +264,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       message: string | null;
       diagnostic: AdminCheckDiagnostic;
     }> => {
-      const OWNER_EMAIL = 'mamatdip@gmail.com';
+      const OWNER_EMAIL = 'ddibyacharan@gmail.com';
       const uid = user.uid;
       const projectId = firebaseConfig.projectId;
       const databaseId = firebaseConfig.firestoreDatabaseId;

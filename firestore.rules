@@ -37,7 +37,7 @@ service cloud.firestore {
       return isSignedIn()
         && 'email' in request.auth.token
         && request.auth.token.email is string
-        && request.auth.token.email.lower() == 'mamatdip@gmail.com';
+        && request.auth.token.email.lower() == 'ddibyacharan@gmail.com';
     }
 
     function isActiveStatus(data) {
@@ -55,7 +55,7 @@ service cloud.firestore {
     // while still rejecting a document that explicitly specifies a different email.
     function isSuperAdminDocEmailValid(data) {
       return !('email' in data)
-        || (data.email is string && (data.email == '' || data.email.lower() == 'mamatdip@gmail.com'));
+        || (data.email is string && (data.email == '' || data.email.lower() == 'ddibyacharan@gmail.com'));
     }
 
     // Super Admin check: strictly restricted to the designated owner account (verified via signed
@@ -258,7 +258,7 @@ service cloud.firestore {
         && incoming().email is string
         && incoming().email.size() > 0
         && incoming().email.size() <= 200
-        && incoming().email.lower() != 'mamatdip@gmail.com'
+        && incoming().email.lower() != 'ddibyacharan@gmail.com'
         && (!('displayName' in incoming()) || (incoming().displayName is string && incoming().displayName.size() <= 120))
         && incoming().role == 'admin'
         && incoming().status in ['active', 'revoked']
@@ -299,7 +299,7 @@ service cloud.firestore {
           // Tier 1B: Regular Admin moderator can only update verification/suspension on non-owner users (cannot assign roles)
           || (
             isAdmin()
-            && existing().get('email', '').lower() != 'mamatdip@gmail.com'
+            && existing().get('email', '').lower() != 'ddibyacharan@gmail.com'
             && incoming().primaryRole == existing().primaryRole
             && incoming().roles == existing().roles
             && incoming().diff(existing()).affectedKeys().hasOnly(['isVerified', 'accountStatus', 'updatedAt'])
@@ -356,7 +356,7 @@ service cloud.firestore {
           )
         );
 
-      allow delete: if isValidId(userId) && isSuperAdmin() && existing().get('email', '').lower() != 'mamatdip@gmail.com';
+      allow delete: if isValidId(userId) && isSuperAdmin() && existing().get('email', '').lower() != 'ddibyacharan@gmail.com';
     }
 
     // Immutable Audit Logs (admins only; actors cannot spoof another UID)

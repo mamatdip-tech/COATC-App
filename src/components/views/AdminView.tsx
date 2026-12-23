@@ -716,7 +716,7 @@ export const AdminView: React.FC = () => {
                   <div className="mt-1.5 p-2.5 rounded-xl bg-white/80 border border-amber-200 font-mono text-[11px] space-y-0.5 text-stone-800">
                     <div>role (string): super_admin</div>
                     <div>status (string): active</div>
-                    <div>email (string, optional): {currentUser.email || 'mamatdip@gmail.com'}</div>
+                    <div>email (string, optional): {currentUser.email || 'ddibyacharan@gmail.com'}</div>
                   </div>
                 </li>
               </ol>

@@ -420,7 +420,7 @@ export async function addOrUpdateAdminModerator(params: {
   if (!params.isExisting && (!cleanEmail || !cleanEmail.includes('@'))) {
     throw new Error('Please enter a valid email address for this admin moderator.');
   }
-  if (!params.isExisting && cleanEmail === 'mamatdip@gmail.com') {
+  if (!params.isExisting && cleanEmail === 'ddibyacharan@gmail.com') {
     throw new Error('The owner email is reserved for the Super Admin account.');
   }
 
