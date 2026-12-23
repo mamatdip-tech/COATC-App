@@ -28,9 +28,6 @@ import {
   ExternalLink,
   Briefcase,
   ShieldCheck,
-  Copy,
-  Check,
-  RefreshCw,
 } from 'lucide-react';
 import { Card, Badge, Button } from '../common/UIComponents';
 import { BookingEnquiry, BookingStatus } from '../../types';
@@ -50,7 +47,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onOpenAuth, onOpen
     updateProfileDetails,
     sendVerificationEmail,
     refreshAuthUser,
-    recheckAdminAccess,
   } = useAuth();
   const {
     bookings,
@@ -75,9 +71,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onOpenAuth, onOpen
   const [verifyMsg, setVerifyMsg] = useState<string | null>(null);
   const [verifyErr, setVerifyErr] = useState<string | null>(null);
   const [verifyBusy, setVerifyBusy] = useState(false);
-  const [uidCopied, setUidCopied] = useState(false);
-  const [checkingAdmin, setCheckingAdmin] = useState(false);
-  const [adminCheckMsg, setAdminCheckMsg] = useState<string | null>(null);
 
   // Edit profile form state
   const [editName, setEditName] = useState(userProfile?.displayName || '');
@@ -227,34 +220,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onOpenAuth, onOpen
       setVerifyErr(err instanceof Error ? err.message : 'Could not refresh status.');
     } finally {
       setVerifyBusy(false);
-    }
-  };
-
-  const handleCopyUid = async () => {
-    if (!currentUser?.uid) return;
-    try {
-      await navigator.clipboard.writeText(currentUser.uid);
-      setUidCopied(true);
-      setTimeout(() => setUidCopied(false), 2500);
-    } catch {
-      setAdminCheckMsg('Could not copy automatically. Please select and copy your UID below.');
-    }
-  };
-
-  const handleRecheckAdmin = async () => {
-    setCheckingAdmin(true);
-    setAdminCheckMsg(null);
-    try {
-      const result = await recheckAdminAccess();
-      setAdminCheckMsg(
-        result.granted
-          ? 'Admin access verified! You can now open the Admin Dashboard.'
-          : result.message || 'No active admins document found yet for your UID.'
-      );
-    } catch {
-      setAdminCheckMsg('Could not verify admin access right now.');
-    } finally {
-      setCheckingAdmin(false);
     }
   };
 
@@ -418,36 +383,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onOpenAuth, onOpen
                 ? ` • ${userProfile.town ? `${userProfile.town}, ` : ''}${userProfile.districtName}`
                 : ' • Location not set'}
             </p>
-            <div className="mt-1.5 flex items-center gap-1.5 flex-wrap text-[11px] text-stone-500">
-              <span>Auth UID:</span>
-              <code className="px-1.5 py-0.5 rounded bg-stone-100 border border-stone-200 text-stone-700 font-mono text-[10px] break-all">
-                {currentUser.uid}
-              </code>
-              <button
-                type="button"
-                onClick={() => void handleCopyUid()}
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-stone-100 hover:bg-stone-200 text-stone-700 font-semibold transition-colors"
-                title="Copy your Firebase Authentication UID"
-              >
-                {uidCopied ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
-                <span>{uidCopied ? 'Copied' : 'Copy UID'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleRecheckAdmin()}
-                disabled={checkingAdmin}
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-semibold transition-colors disabled:opacity-60"
-                title="Re-check admin access from Firestore"
-              >
-                <RefreshCw className={`w-3 h-3 ${checkingAdmin ? 'animate-spin' : ''}`} />
-                <span>{checkingAdmin ? 'Checking...' : 'Check Admin'}</span>
-              </button>
-            </div>
-            {adminCheckMsg && (
-              <p className={`text-[11px] font-semibold mt-1 ${isAdmin ? 'text-emerald-700' : 'text-amber-800'}`}>
-                {adminCheckMsg}
-              </p>
-            )}
             {userProfile.phoneNumber && (
               <p className="text-xs text-stone-500 mt-0.5 flex items-center gap-1">
                 <Phone className="w-3 h-3 text-stone-400 shrink-0" />

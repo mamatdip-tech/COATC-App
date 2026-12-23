@@ -64,7 +64,6 @@ import {
 } from '../../services/adminService';
 import { formatUploadDate } from '../../config/media';
 import { getFriendlyFirestoreError } from '../../services/firebase';
-import firebaseConfig from '../../../firebase-applet-config.json';
 
 type AdminTab =
   | 'artist_approvals'
@@ -88,20 +87,8 @@ interface RejectTarget {
   record: ArtistProfile | TeamProfile | CreatorProfile;
 }
 
-const FIRESTORE_PROJECT_ID = firebaseConfig.projectId;
-const FIRESTORE_DATABASE_ID = firebaseConfig.firestoreDatabaseId;
-
 export const AdminView: React.FC = () => {
-  const {
-    currentUser,
-    userProfile,
-    isAdmin,
-    isSuperAdmin,
-    adminCheckMessage,
-    adminCheckDiagnostic,
-    loading,
-    recheckAdminAccess,
-  } = useAuth();
+  const { currentUser, userProfile, isAdmin, isSuperAdmin, loading } = useAuth();
   const {
     monetizationConfig,
     updateMonetizationConfig,
@@ -116,10 +103,8 @@ export const AdminView: React.FC = () => {
 
   const [activeTab, setActiveTab] = useState<AdminTab>('artist_approvals');
 
-  // Unauthorized helper state
+  // Copy state for moderator UID buttons
   const [uidCopied, setUidCopied] = useState<string | null>(null);
-  const [rechecking, setRechecking] = useState(false);
-  const [recheckMsg, setRecheckMsg] = useState<string | null>(null);
 
   // Firestore videos & reports state
   const [adminVideos, setAdminVideos] = useState<VideoContent[]>([]);
@@ -178,24 +163,6 @@ export const AdminView: React.FC = () => {
       setTimeout(() => setUidCopied((prev) => (prev === key ? null : prev)), 2500);
     } catch {
       setModError('Could not copy automatically. Please copy the UID manually.');
-    }
-  };
-
-  const handleRecheckAccess = async () => {
-    setRechecking(true);
-    setRecheckMsg(null);
-    try {
-      const result = await recheckAdminAccess();
-      if (!result.granted) {
-        setRecheckMsg(
-          result.message ||
-            'No active admins document was found for your UID yet. Double-check the database ID, collection name ("admins"), Document ID, role ("super_admin"), and status ("active").'
-        );
-      }
-    } catch {
-      setRecheckMsg('Could not verify admin access right now. Please try again.');
-    } finally {
-      setRechecking(false);
     }
   };
 
@@ -653,194 +620,17 @@ export const AdminView: React.FC = () => {
     );
   }
 
-  // Strictly protected access gate with UID copy & exact Super Admin setup instructions
+  // Strictly protected access gate (verification & diagnostics remain available internally in AuthContext)
   if (!currentUser || !isAdmin) {
     return (
-      <div className="py-10 px-5 sm:px-8 bg-white rounded-3xl border border-stone-200 shadow-xs space-y-5 max-w-2xl mx-auto">
-        <div className="text-center space-y-2">
-          <ShieldAlert className="w-12 h-12 text-rose-600 mx-auto" />
-          <h2 className="font-display font-bold text-xl text-stone-900">Admin Access Required</h2>
-          <p className="text-xs text-stone-600 leading-relaxed max-w-lg mx-auto">
-            This dashboard is protected by Firebase Security Rules. Admin privileges cannot be granted from
-            public signup or browser code — your account must have an active document in the trusted{' '}
-            <code className="bg-stone-100 px-1.5 py-0.5 rounded font-mono text-[11px]">admins</code> collection.
-          </p>
-        </div>
-
-        {currentUser ? (
-          <div className="space-y-4">
-            <div className="p-4 rounded-2xl bg-stone-50 border border-stone-200 space-y-2 text-xs">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                <span className="font-bold text-stone-700">Your Signed-In Account</span>
-                <span className="text-stone-500">{currentUser.email}</span>
-              </div>
-              <div className="flex flex-col sm:flex-row sm:items-center gap-2">
-                <code className="flex-1 px-3 py-2 rounded-xl bg-white border border-stone-200 font-mono text-[11px] text-stone-900 break-all">
-                  {currentUser.uid}
-                </code>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => void handleCopyText(currentUser.uid, 'gate')}
-                  className="inline-flex items-center justify-center gap-1.5 shrink-0"
-                >
-                  {uidCopied === 'gate' ? (
-                    <Check className="w-3.5 h-3.5 text-emerald-600" />
-                  ) : (
-                    <Copy className="w-3.5 h-3.5" />
-                  )}
-                  <span>{uidCopied === 'gate' ? 'Copied!' : 'Copy UID'}</span>
-                </Button>
-              </div>
-            </div>
-
-            <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-950 space-y-2">
-              <p className="font-bold">Project Owner Setup — Create Initial Super Admin (One-Time)</p>
-              <ol className="list-decimal list-inside space-y-1.5 text-amber-900 leading-relaxed">
-                <li>
-                  Open <strong>Firebase Console</strong> → project{' '}
-                  <code className="bg-amber-100 px-1 rounded font-mono text-[11px]">{FIRESTORE_PROJECT_ID}</code> →{' '}
-                  <strong>Firestore Database</strong>.
-                </li>
-                <li>
-                  Select database{' '}
-                  <code className="bg-amber-100 px-1 rounded font-mono text-[11px]">{FIRESTORE_DATABASE_ID}</code>.
-                </li>
-                <li>
-                  Create or open collection{' '}
-                  <code className="bg-amber-100 px-1 rounded font-mono text-[11px]">admins</code> and add a document
-                  whose <strong>Document ID</strong> is your UID copied above.
-                </li>
-                <li>
-                  Add these fields:
-                  <div className="mt-1.5 p-2.5 rounded-xl bg-white/80 border border-amber-200 font-mono text-[11px] space-y-0.5 text-stone-800">
-                    <div>role (string): super_admin</div>
-                    <div>status (string): active</div>
-                    <div>email (string, optional): {currentUser.email || 'ddibyacharan@gmail.com'}</div>
-                  </div>
-                </li>
-              </ol>
-              <div className="pt-2 flex items-center gap-2 flex-wrap">
-                <Button
-                  variant="primary"
-                  size="sm"
-                  onClick={() => void handleRecheckAccess()}
-                  disabled={rechecking}
-                  className="inline-flex items-center gap-1.5"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${rechecking ? 'animate-spin' : ''}`} />
-                  <span>{rechecking ? 'Checking...' : 'Re-check Admin Access'}</span>
-                </Button>
-                <span className="text-[11px] text-amber-800">
-                  Your existing profile role ({userProfile?.primaryRole || 'artist'}) stays untouched.
-                </span>
-              </div>
-              {(recheckMsg || adminCheckMessage) && (
-                <p className="text-[11px] font-semibold text-rose-700 pt-1">
-                  {recheckMsg || adminCheckMessage}
-                </p>
-              )}
-            </div>
-
-            {adminCheckDiagnostic && (
-              <div className="p-4 rounded-2xl bg-stone-50 border border-stone-200 text-[11px] text-stone-700 space-y-2.5">
-                <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <span className="font-bold text-stone-900">Live Verification Diagnostics</span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void handleCopyText(JSON.stringify(adminCheckDiagnostic, null, 2), 'diag')
-                    }
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-stone-200 text-stone-700 font-semibold hover:bg-stone-100"
-                  >
-                    {uidCopied === 'diag' ? (
-                      <Check className="w-3 h-3 text-emerald-600" />
-                    ) : (
-                      <Copy className="w-3 h-3" />
-                    )}
-                    <span>{uidCopied === 'diag' ? 'Copied!' : 'Copy Diagnostics'}</span>
-                  </button>
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 font-mono text-[10px] break-all">
-                  <div>
-                    <span className="text-stone-500">reason:</span>{' '}
-                    <span className="font-bold text-rose-700">{adminCheckDiagnostic.failureReason}</span>
-                  </div>
-                  <div>
-                    <span className="text-stone-500">readSource:</span> {adminCheckDiagnostic.readSource}
-                  </div>
-                  <div>
-                    <span className="text-stone-500">expectedEmail:</span>{' '}
-                    {adminCheckDiagnostic.expectedOwnerEmail}
-                  </div>
-                  <div>
-                    <span className="text-stone-500">doc.email:</span>{' '}
-                    {adminCheckDiagnostic.docEmailValue ?? '(n/a)'} ({adminCheckDiagnostic.emailType ?? 'n/a'})
-                  </div>
-                  <div>
-                    <span className="text-stone-500">tokenEmail:</span>{' '}
-                    {adminCheckDiagnostic.tokenEmail || '(empty)'}
-                  </div>
-                  <div>
-                    <span className="text-stone-500">user.email:</span>{' '}
-                    {adminCheckDiagnostic.authUserEmail || '(empty)'}
-                  </div>
-                  {adminCheckDiagnostic.failedCheck && (
-                    <div className="sm:col-span-2 text-rose-700">
-                      <span className="font-bold">failedCheck:</span> {adminCheckDiagnostic.failedCheck}
-                    </div>
-                  )}
-                  <div>
-                    <span className="text-stone-500">provider:</span>{' '}
-                    {adminCheckDiagnostic.signInProvider || '(unknown)'}
-                  </div>
-                  <div>
-                    <span className="text-stone-500">tokenRefreshed:</span>{' '}
-                    {String(adminCheckDiagnostic.tokenRefreshed)}
-                  </div>
-                  <div className="sm:col-span-2">
-                    <span className="text-stone-500">path:</span>{' '}
-                    {adminCheckDiagnostic.fullResourcePath}
-                  </div>
-                  <div>
-                    <span className="text-stone-500">docExists:</span>{' '}
-                    {String(adminCheckDiagnostic.docExists)} (fromCache: {String(adminCheckDiagnostic.fromCache)})
-                  </div>
-                  <div>
-                    <span className="text-stone-500">fields:</span>{' '}
-                    {adminCheckDiagnostic.docFieldNames.length > 0
-                      ? adminCheckDiagnostic.docFieldNames.join(', ')
-                      : '(none)'}
-                  </div>
-                  <div>
-                    <span className="text-stone-500">role:</span>{' '}
-                    {adminCheckDiagnostic.roleValuePreview ?? '(n/a)'} ({adminCheckDiagnostic.roleType ?? 'n/a'})
-                  </div>
-                  <div>
-                    <span className="text-stone-500">status:</span>{' '}
-                    {adminCheckDiagnostic.statusValuePreview ?? '(n/a)'} ({adminCheckDiagnostic.statusType ?? 'n/a'})
-                  </div>
-                  {(adminCheckDiagnostic.rawErrorCode || adminCheckDiagnostic.rawErrorMessage) && (
-                    <div className="sm:col-span-2 text-rose-700">
-                      <span className="font-bold">error:</span> {adminCheckDiagnostic.rawErrorCode}{' '}
-                      {adminCheckDiagnostic.rawErrorMessage}
-                    </div>
-                  )}
-                  {adminCheckDiagnostic.restProbeStatus !== null && (
-                    <div className="sm:col-span-2 text-amber-900">
-                      <span className="font-bold">restProbe:</span> {adminCheckDiagnostic.restProbeStatus}{' '}
-                      {adminCheckDiagnostic.restProbeSummary}
-                    </div>
-                  )}
-                </div>
-              </div>
-            )}
-          </div>
-        ) : (
-          <p className="text-center text-xs font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-2xl p-3">
-            Please sign in first to view your Firebase Authentication UID or access Admin tools.
-          </p>
-        )}
+      <div className="py-14 px-5 sm:px-8 bg-white rounded-3xl border border-stone-200 shadow-xs text-center space-y-3 max-w-lg mx-auto">
+        <ShieldAlert className="w-12 h-12 text-rose-600 mx-auto" />
+        <h2 className="font-display font-bold text-xl text-stone-900">Admin Access Required</h2>
+        <p className="text-xs text-stone-600 leading-relaxed max-w-md mx-auto">
+          {currentUser
+            ? 'You do not have administrator permission to access this dashboard. Contact the platform Super Admin if you believe this is a mistake.'
+            : 'Please sign in with an authorized administrator account to access this dashboard.'}
+        </p>
       </div>
     );
   }
